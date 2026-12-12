@@ -298,6 +298,10 @@ func TestHostStaticV6(t *testing.T) {
 			t.Errorf("链路重起命令里不该有 %q（ifup 会清掉 RA 地址）：\n%s", bad, cy)
 		}
 	}
+	// down 与 up 之间必须隔一下，否则 RNDIS 不重新发 RS（实测：连着发拿不到地址）
+	if !strings.Contains(cy, "sleep 1") {
+		t.Errorf("down/up 之间缺 sleep（RNDIS 来不及真正 down，RA 不会重发）：\n%s", cy)
+	}
 
 	// v6 默认路由进 UCI（手工 ip route 会被 netifd 重配时抹掉）
 	r := HostStaticV6RouteCommands("modem0")

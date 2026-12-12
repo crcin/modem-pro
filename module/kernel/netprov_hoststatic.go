@@ -38,6 +38,7 @@ import (
 	"modemd/module/netprov"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -441,12 +442,14 @@ func HostStaticV6SysctlCommands(dev string) [][]string {
 // 参数设好了但链路一直 up，就永远不会重新 Solicitation。
 // 实测对照：不重起链路 → 25 秒 0 个 RA、一个 inet6 都没有；
 //
-//	`ip link set down; up` 之后 → **10 秒内**就拿到 240e:.../64。
+//	`ip link set down; up` 之后 → **2 秒内**就拿到 240e:.../64。
 //
-// ⚠️ 这里**只碰链路，不带 ifdown/ifup**（2026-12-12 真机实测）：netifd 的 ifup 会把
-// 本设备上"不归它管"的地址 flush 掉 —— 刚由 RA 装上的 240e:.../64 在 ifup 之后 4 秒内
-// 就没了（`ip -6 addr show eth1 scope global` 从 1 变 0），于是下一轮又判定"没有 v6 地址"
-// 再来一次，每 15 秒 ifdown/ifup 一回：v4 每秒被打断、v6 永远拿不到。
+// ⚠️ down 与 up 之间必须隔一下（2026-12-12 真机实测）：两条命令连着发（间隔只有毫秒级）
+// RNDIS 驱动来不及真正走完 down，内核不重新发 RS，RA 也就不来 —— 同一份命令手工加
+// `sleep 1` 就能拿到地址。所以这里显式插一条 sleep。
+//
+// ⚠️ 这里**只碰链路，不带 ifdown/ifup**：netifd 的 ifup 会把本设备上"不归它管"的地址
+// flush 掉 —— 刚由 RA 装上的 240e:.../64 在 ifup 之后 4 秒内就没了（实测计数 1→0）。
 // v4 默认路由由 hostStaticV6Ensure 在链路重起之后单独补回（见 HostStaticV4RouteCommands）。
 func HostStaticV6LinkCycleCommands(dev string) [][]string {
 	dev = strings.TrimSpace(dev)
@@ -455,6 +458,7 @@ func HostStaticV6LinkCycleCommands(dev string) [][]string {
 	}
 	return [][]string{
 		{"ip", "link", "set", "dev", dev, "down"},
+		{"sleep", "1"},
 		{"ip", "link", "set", "dev", dev, "up"},
 	}
 }
@@ -538,6 +542,16 @@ func hostStaticV6Ensure(mod *Modem, iface, dev string, st *dial.DialState, info 
 	if err := runNetProvCmds(HostStaticV6LinkCycleCommands(dev)); err != nil {
 		info.Error = "IPv6：重起链路发 RS 失败：" + err.Error()
 		return
+	}
+	// 等 RA 回来（最多 6 秒，实测 2 秒内到）。
+	//
+	// 为什么必须在这里等：调用方的 lan6PrefixAddrRepairFor 紧跟本函数执行，它只看
+	// **eth1 上有没有全局地址** —— 链路刚 up 时地址还没装上，它会直接 return，
+	// 于是 br-lan 拿不到这个 /64、下一轮又判"没 v6"再来一次，永远补不上（真机实测 128 次循环）。
+	// 等到地址真的落下来，同一轮里 LAN 前缀就能补上，下一轮判据也就通过了。
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) && !netdevHasGlobalIPv6(dev) {
+		time.Sleep(200 * time.Millisecond)
 	}
 	// 再设一次 accept_ra：重起链路有可能把它重置掉，那时内核**不处理 RA**
 	// ⇒ 永远等不到 SLAAC 地址（刷机后第一次开机就踩到过：accept_ra 又变成 0、eth1 上没 v6 地址）。

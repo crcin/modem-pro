@@ -149,6 +149,46 @@ func LAN6PrefixAddrFixCommands(lan, prefix string) [][]string {
 	}
 }
 
+// LAN6StalePrefixAddrs 找出 LAN 上"换前缀之后留下的旧网关地址"（要删的地址）。
+//
+// 为什么需要：模组每重拨一次，运营商给的前缀就可能换一个（实测 …:357c → …:4a9e）。
+// LAN6PrefixAddrFixCommands 只 replace **当前**前缀，旧的 `<旧前缀>::1/64` 会一直留着；
+// 内网设备对两个前缀都做 SLAAC，可能优先用已经出不了网的旧地址 ⇒ "v6 时好时坏"。
+//
+// 只认**主机位正好是 ::1 的 /64**（也就是我们自己用 LAN6PrefixHostAddr 那个惯例加的那条），
+// 用户手工加的公网地址几乎不会是 ::1，ULA / 链路本地也一律跳过。
+func LAN6StalePrefixAddrs(lines []string, keepPrefix string) []string {
+	keep := strings.TrimSpace(keepPrefix)
+	if i := strings.IndexByte(keep, '/'); i >= 0 {
+		keep = keep[:i]
+	}
+	keep = strings.ToLower(strings.TrimSuffix(keep, "::"))
+	var out []string
+	for _, line := range lines {
+		i := strings.Index(line, "inet6 ")
+		if i < 0 {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(line[i+len("inet6 "):]))
+		if len(fields) == 0 {
+			continue
+		}
+		addr := fields[0]
+		if !strings.HasSuffix(addr, "::1/64") {
+			continue
+		}
+		low := strings.ToLower(addr)
+		if strings.HasPrefix(low, "fe8") || strings.HasPrefix(low, "fd") || strings.HasPrefix(low, "fc") {
+			continue
+		}
+		if keep != "" && strings.HasPrefix(low, keep+"::") {
+			continue
+		}
+		out = append(out, addr)
+	}
+	return out
+}
+
 // LAN6FirstGlobalPrefix 纯解析：从某张网卡的全局 v6 地址里取第一个可用前缀（`xxxx:xxxx:xxxx:xxxx::/64`）。
 //
 // 跳过 fe80（链路本地）与 fd/ fc（ULA）：UL A 不是运营商给的那个 /64，拿它去配 LAN
@@ -249,15 +289,27 @@ func lan6PrefixAddrRepairFor(mod *Modem, dev string, info *AutoWANInfo) {
 	if lan == "" || lan == strings.TrimSpace(dev) {
 		return
 	}
-	if !LAN6PrefixAddrFixNeeded(lan6AddrLinesOfDev(lan), prefix) {
+	lines := lan6AddrLinesOfDev(lan)
+	stale := LAN6StalePrefixAddrs(lines, prefix)
+	if !LAN6PrefixAddrFixNeeded(lines, prefix) && len(stale) == 0 {
 		return
 	}
 	if !lan6AddrFixAllowed(time.Now()) {
 		return
 	}
-	if err := runNetProvCmds(LAN6PrefixAddrFixCommands(lan, prefix)); err != nil {
-		info.Error = "修 LAN 上的模组 /64 地址失败：" + err.Error()
-		return
+	// 先删换前缀留下的旧 ::1：旧前缀在运营商侧已经失效，内网设备还在用它 SLAAC 出地址，
+	// 表现就是"v6 偶发不通"。只删 <旧前缀>::1/64 这种我们自己的惯例地址。
+	for _, addr := range stale {
+		if err := runNetProvCmds([][]string{{"ip", "-6", "addr", "del", addr, "dev", lan}}); err != nil {
+			info.Error = "清 LAN 上旧前缀地址（" + addr + "）失败：" + err.Error()
+			return
+		}
+	}
+	if LAN6PrefixAddrFixNeeded(lines, prefix) {
+		if err := runNetProvCmds(LAN6PrefixAddrFixCommands(lan, prefix)); err != nil {
+			info.Error = "修 LAN 上的模组 /64 地址失败：" + err.Error()
+			return
+		}
 	}
 	id := 0
 	if mod != nil {
@@ -265,6 +317,6 @@ func lan6PrefixAddrRepairFor(mod *Modem, dev string, info *AutoWANInfo) {
 	}
 	logger.Info("auto lan6: repaired LAN prefix address (FM350 静态绑定)",
 		zap.Int("modem", id), zap.String("lan", lan), zap.String("prefix", prefix),
-		zap.String("wan", dev))
+		zap.String("wan", dev), zap.Int("stale_removed", len(stale)))
 	info.Note += "；已把模组 /64（" + prefix + "）在 " + lan + " 上的地址摆正（内网设备才能拿到公网 v6）"
 }

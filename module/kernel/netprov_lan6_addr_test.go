@@ -154,3 +154,21 @@ func TestLAN6AddrFixAllowed(t *testing.T) {
 		t.Error("超过限速间隔后应当允许")
 	}
 }
+
+// 换 PDP 前缀之后，旧前缀的 ::1 要能被认出来（真机：…:357c → …:4a9e）
+func TestLAN6StalePrefixAddrs(t *testing.T) {
+	lines := []string{
+		"6: br-lan    inet6 240e:47e:3269:4a9e::1/64 scope global",
+		"6: br-lan    inet6 240e:47e:3269:357c::1/64 scope global",
+		"6: br-lan    inet6 240e:47e:3269:4a9e:200:11ff:fe12:1314/64 scope global",
+		"6: br-lan    inet6 fdb9:7672:f685::1/60 scope global noprefixroute",
+		"6: br-lan    inet6 fe80::a08e:32ff:fe1f:d1a4/64 scope link",
+	}
+	got := LAN6StalePrefixAddrs(lines, "240e:47e:3269:4a9e::/64")
+	if len(got) != 1 || got[0] != "240e:47e:3269:357c::1/64" {
+		t.Errorf("只该认出旧前缀的 ::1，实际 %v", got)
+	}
+	if got := LAN6StalePrefixAddrs(lines, ""); len(got) != 2 {
+		t.Errorf("不知道当前前缀时应当把两个公网 ::1 都算旧，实际 %v", got)
+	}
+}
