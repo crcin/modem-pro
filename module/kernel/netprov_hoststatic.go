@@ -298,6 +298,11 @@ func HostStaticSame(cur, want hostnic.HostNICPlan) bool {
 	}
 	a := CleanHostStaticDNS(cur.DNS)
 	b := CleanHostStaticDNS(want.DNS)
+	// 模组没报 DNS（AT+CGCONTRDP 回不全 / cid 不对）时**不比**：HostStaticCommands
+	// 这时也不会动 dns，两边本来就该视为一致；否则每轮都判"变了"→ ifup → 打断链路。
+	if len(b) == 0 {
+		return true
+	}
 	if len(a) != len(b) {
 		return false
 	}
@@ -354,9 +359,14 @@ func HostStaticCommands(iface, dev string, p hostnic.HostNICPlan, curOpts []stri
 	if p.Gateway != "" {
 		cmds = append(cmds, []string{"uci", "set", "network." + iface + ".gateway=" + p.Gateway})
 	}
-	cmds = append(cmds, []string{"uci", "-q", "delete", "network." + iface + ".dns"})
-	for _, d := range CleanHostStaticDNS(p.DNS) {
-		cmds = append(cmds, []string{"uci", "add_list", "network." + iface + ".dns=" + d})
+	// DNS 只有**模组报了**才动。AT+CGCONTRDP 偶尔回不全（或 cid 不是上网那个），
+	// 这时若照旧先 delete 再 add，就会把现有 dns 清空 ⇒ resolv.conf.auto 变空文件、
+	// dnsmasq 没有上游、全网解析 REFUSED（ping IP 通、网页全打不开）。
+	if dns := CleanHostStaticDNS(p.DNS); len(dns) > 0 {
+		cmds = append(cmds, []string{"uci", "-q", "delete", "network." + iface + ".dns"})
+		for _, d := range dns {
+			cmds = append(cmds, []string{"uci", "add_list", "network." + iface + ".dns=" + d})
+		}
 	}
 	// force_link：IPv6 拉起时要 down/up 一次链路（发 RS），RNDIS 网卡会短暂掉载波。
 	// 不打开 force_link 的话 netifd 会顺势把接口拉下来 —— 连带 IPv4 一起断。
@@ -433,25 +443,47 @@ func HostStaticV6SysctlCommands(dev string) [][]string {
 //
 //	`ip link set down; up` 之后 → **10 秒内**就拿到 240e:.../64。
 //
-// ifdown/ifup 一起上，是为了让 netifd 也认这次状态变化（否则它会按载波丢失处理）。
-func HostStaticV6LinkCycleCommands(iface, dev string) [][]string {
+// ⚠️ 这里**只碰链路，不带 ifdown/ifup**（2026-12-12 真机实测）：netifd 的 ifup 会把
+// 本设备上"不归它管"的地址 flush 掉 —— 刚由 RA 装上的 240e:.../64 在 ifup 之后 4 秒内
+// 就没了（`ip -6 addr show eth1 scope global` 从 1 变 0），于是下一轮又判定"没有 v6 地址"
+// 再来一次，每 15 秒 ifdown/ifup 一回：v4 每秒被打断、v6 永远拿不到。
+// v4 默认路由由 hostStaticV6Ensure 在链路重起之后单独补回（见 HostStaticV4RouteCommands）。
+func HostStaticV6LinkCycleCommands(dev string) [][]string {
 	dev = strings.TrimSpace(dev)
 	if dev == "" {
 		return nil
 	}
-	iface = strings.TrimSpace(iface)
-	var cmds [][]string
-	if iface != "" {
-		cmds = append(cmds, []string{"ifdown", iface})
+	return [][]string{
+		{"ip", "link", "set", "dev", dev, "down"},
+		{"ip", "link", "set", "dev", dev, "up"},
 	}
-	cmds = append(cmds,
-		[]string{"ip", "link", "set", "dev", dev, "down"},
-		[]string{"ip", "link", "set", "dev", dev, "up"},
-	)
-	if iface != "" {
-		cmds = append(cmds, []string{"ifup", iface})
+}
+
+// HostStaticV4RouteCommands 现场把 v4 默认路由装回去（链路 down/up 会把它清掉）。
+//
+// 为什么不用 ifup：一到 ifup 就会把刚拿到的 RA 地址 flush 掉（见上一条注释），
+// 那样 v4/v6 只能活一个。`ip route replace` 幂等，netifd 不重配这张接口就不会动它。
+func HostStaticV4RouteCommands(dev, gateway string) [][]string {
+	dev = strings.TrimSpace(dev)
+	gateway = strings.TrimSpace(gateway)
+	if dev == "" || gateway == "" {
+		return nil
 	}
-	return cmds
+	return [][]string{
+		{"ip", "route", "replace", "default", "via", gateway, "dev", dev},
+	}
+}
+
+// HostStaticV6RouteLiveCommands 现场把 v6 默认路由装上去（UCI 那条要等 ifup 才生效，
+// 而 ifup 会清地址）。`ip -6 route replace` 同样幂等。
+func HostStaticV6RouteLiveCommands(dev string) [][]string {
+	dev = strings.TrimSpace(dev)
+	if dev == "" {
+		return nil
+	}
+	return [][]string{
+		{"ip", "-6", "route", "replace", "default", "via", HostStaticV6Gateway, "dev", dev},
+	}
 }
 
 // HostStaticV6RouteCommands 把 v6 默认路由写进 UCI（route6 节）。
@@ -475,6 +507,15 @@ func HostStaticV6RouteCommands(iface string) [][]string {
 }
 
 // hostStaticV6Ensure 静态绑定类机型的 IPv6 拉起（幂等；失败只写 Note/Error，绝不影响 v4）。
+//
+// 顺序有讲究（2026-12-12 真机逐条测出来的，见 HostStaticV6LinkCycleCommands 注释）：
+//
+//	① 先 ifup 把 v4 写齐（这一步**会**清掉 RA 地址，所以只能放最前）；
+//	② 纯 `ip link down/up` 发 RS 换 RA，2 秒内就拿到 240e:.../64；
+//	③ 现场装 v6 默认路由（UCI 那条要等下次 ifup 才生效，而 ifup 会清地址）；
+//	④ 现场装回 v4 默认路由（②把它清掉了）。
+//
+// 反过来（先链路、后 ifup）就是"v4 回来了 v6 没了"，下一轮再判没 v6 ⇒ 每 15 秒一轮死循环。
 func hostStaticV6Ensure(mod *Modem, iface, dev string, st *dial.DialState, info *AutoWANInfo) {
 	if info == nil || !HostStaticV6BringUpNeeded(WANIPv6Enabled(), netdevHasGlobalIPv6(dev)) {
 		return
@@ -483,19 +524,43 @@ func hostStaticV6Ensure(mod *Modem, iface, dev string, st *dial.DialState, info 
 		info.Error = "IPv6：开 accept_ra 失败：" + err.Error()
 		return
 	}
-	if err := runNetProvCmds(HostStaticV6LinkCycleCommands(iface, dev)); err != nil {
+	// ① v4 先写齐（能拿到地址才写；拿不到就别动，交给主循环的静态刷新）
+	var p hostnic.HostNICPlan
+	haveV4 := false
+	if plan, ok := HostStaticPlanFromDial(iface, st, mod); ok {
+		if err := runNetProvCmds(HostStaticCommands(iface, dev, plan, nil)); err != nil {
+			info.Error = "IPv6 拉起前写 v4 失败：" + err.Error()
+			return
+		}
+		p, haveV4 = plan, true
+	}
+	// ② 只重起链路：发 RS，换 RA（不带 ifdown/ifup）
+	if err := runNetProvCmds(HostStaticV6LinkCycleCommands(dev)); err != nil {
 		info.Error = "IPv6：重起链路发 RS 失败：" + err.Error()
 		return
 	}
-	// 再设一次 accept_ra：重起链路（尤其 ifdown/ifup）有可能把它重置掉，那时内核**不处理 RA**
+	// 再设一次 accept_ra：重起链路有可能把它重置掉，那时内核**不处理 RA**
 	// ⇒ 永远等不到 SLAAC 地址（刷机后第一次开机就踩到过：accept_ra 又变成 0、eth1 上没 v6 地址）。
 	if err := runNetProvCmds(HostStaticV6SysctlCommands(dev)); err != nil {
 		info.Error = "IPv6：重起链路后补设 accept_ra 失败：" + err.Error()
 		return
 	}
+	// ③ v6 默认路由：UCI 落盘（重启后还在）+ 现场生效
 	if err := runNetProvCmds(HostStaticV6RouteCommands(iface)); err != nil {
 		info.Error = "IPv6：写默认路由（" + HostStaticV6Gateway + "）失败：" + err.Error()
 		return
+	}
+	if err := runNetProvCmds(HostStaticV6RouteLiveCommands(dev)); err != nil {
+		info.Error = "IPv6：装默认路由（" + HostStaticV6Gateway + "）失败：" + err.Error()
+		return
+	}
+	// ④ 链路重起会清掉 v4 默认路由（地址还在）⇒ 现场补回，不用 ifup（否则又清 v6）
+	if haveV4 && p.Gateway != "" {
+		if err := runNetProvCmds(HostStaticV4RouteCommands(dev, p.Gateway)); err != nil {
+			info.Error = "IPv6 拉起后补回 v4 默认路由失败：" + err.Error()
+			return
+		}
+		info.Note += "（已补回 v4 " + p.IP + "）"
 	}
 	id := 0
 	if mod != nil {
@@ -503,16 +568,6 @@ func hostStaticV6Ensure(mod *Modem, iface, dev string, st *dial.DialState, info 
 	}
 	logger.Info("auto wan: host-static IPv6 brought up (RA + default via "+HostStaticV6Gateway+")",
 		zap.Int("modem", id), zap.String("iface", iface), zap.String("dev", dev))
-	// v4 兜底：上面重起链路是为了发 RS，但**链路 down 会把 IPv4 默认路由清掉**
-	// （实测：地址留着、默认路由没了 ⇒ "v6 通了 v4 反倒 Network unreachable"）。
-	// 所以这里按 UCI 再写一遍 v4，保证两边同时在。
-	if p, ok := HostStaticPlanFromDial(iface, st, mod); ok {
-		if err := runNetProvCmds(HostStaticCommands(iface, dev, p, nil)); err != nil {
-			info.Error = "IPv6 拉起后补写 v4 失败：" + err.Error()
-			return
-		}
-		info.Note += "（已补回 v4 " + p.IP + "）"
-	}
 	info.Note += "；IPv6：等 RA 拿地址，默认路由走 " + HostStaticV6Gateway
 }
 

@@ -218,6 +218,12 @@ func TestHostStaticSame(t *testing.T) {
 	if HostStaticSame(base, less) {
 		t.Error("DNS 数量不同却判成一致")
 	}
+	// 模组这次没报 DNS（AT+CGCONTRDP 回不全）→ 不算"变了"，否则每轮 ifup 打断链路
+	noDNS := base
+	noDNS.DNS = nil
+	if !HostStaticSame(base, noDNS) {
+		t.Error("模组没报 DNS 时不该判成不一致（会每轮 ifup）")
+	}
 	// 现有值全空（接口刚建/被清过）→ 必须算不一致，好让它写一遍
 	if HostStaticSame(hostnic.HostNICPlan{}, base) {
 		t.Error("接口上什么都没有时应当算不一致")
@@ -274,16 +280,22 @@ func TestHostStaticV6(t *testing.T) {
 		t.Errorf("空网卡名应当不发命令，got %v", got)
 	}
 
-	// 必须重起链路才发 RS（实测：不重起 25 秒 0 个 RA，重起后 10 秒内就有）
-	cycle := HostStaticV6LinkCycleCommands("modem0", "eth1")
+	// 必须重起链路才发 RS（实测：不重起 25 秒 0 个 RA，重起后 2 秒内就有）
+	// 且**不能**带 ifdown/ifup：netifd 的 ifup 会把刚由 RA 装上的地址 flush 掉
+	cycle := HostStaticV6LinkCycleCommands("eth1")
 	joined := make([]string, 0, len(cycle))
 	for _, c := range cycle {
 		joined = append(joined, strings.Join(c, " "))
 	}
 	cy := strings.Join(joined, "\n")
-	for _, want := range []string{"ifdown modem0", "ip link set dev eth1 down", "ip link set dev eth1 up", "ifup modem0"} {
+	for _, want := range []string{"ip link set dev eth1 down", "ip link set dev eth1 up"} {
 		if !strings.Contains(cy, want) {
 			t.Errorf("链路重起命令里缺 %q：\n%s", want, cy)
+		}
+	}
+	for _, bad := range []string{"ifdown", "ifup"} {
+		if strings.Contains(cy, bad) {
+			t.Errorf("链路重起命令里不该有 %q（ifup 会清掉 RA 地址）：\n%s", bad, cy)
 		}
 	}
 

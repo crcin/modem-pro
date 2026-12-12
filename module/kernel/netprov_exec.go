@@ -61,10 +61,23 @@ func runNetProvCmd(argv []string) error {
 // netProvMu 串行化所有 uci / ifup 调用（原因见 runNetProvCmd 注释）
 var netProvMu sync.Mutex
 
+// cmdMayFail 这条命令**本来就可能失败**，失败不算错误。
+//
+// 只有 `uci -q delete`：-q 只压错误输出，**退出码仍是 1**（实测 OpenWrt 24.10：
+// `uci -q delete network.modem0.dns; echo $?` → 1）。而它在这里的语义是"确保不存在"，
+// 第一次刷新静态接口时那些选项都不存在，于是整条命令链在这里被截断：
+//
+//	接口拿到 ipaddr/netmask/gateway，但 dns / force_link / commit / ifup 全没执行
+//	⇒ resolv.conf.auto 是空文件、dnsmasq 没有上游，全网域名解析 REFUSED
+//	（真机现象：ping 223.5.5.5 通、nslookup 一律 REFUSED、网页打不开）。
+func cmdMayFail(argv []string) bool {
+	return len(argv) >= 3 && argv[0] == "uci" && argv[1] == "-q" && argv[2] == "delete"
+}
+
 // runNetProvCmds 按顺序跑一串命令，遇到第一处失败就停（把那条命令与输出带出来）
 func runNetProvCmds(cmds [][]string) error {
 	for _, argv := range cmds {
-		if err := runNetProvCmd(argv); err != nil {
+		if err := runNetProvCmd(argv); err != nil && !cmdMayFail(argv) {
 			return fmt.Errorf("%s 失败：%v", netprov.WANCommandText(argv), err)
 		}
 	}
