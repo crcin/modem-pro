@@ -326,7 +326,15 @@ func HostStaticSame(cur, want hostnic.HostNICPlan) bool {
 func HostStaticCommands(iface, dev string, p hostnic.HostNICPlan, curOpts []string) [][]string {
 	iface = strings.TrimSpace(iface)
 	p = hostnic.NormalizeHostNICPlan(p)
+	// ⚠️ 第一行必须先把 section 建出来。uci 对**不存在的具名 section** 执行
+	// `set network.<iface>.<opt>=...` 只会报 "Invalid argument"，它不会替你新建
+	// section（新建只能用 `set network.<iface>=<type>`）。
+	// WANCommands 那套一直带着这一行，本函数之前漏了 ⇒ 新固件上自动组网必失败：
+	//   建静态接口 modem0 失败：uci set network.modem0.proto=static 失败：
+	//   exit status 1: uci: Invalid argument
+	// 幂等：section 已存在时只重设类型，原有选项不动。
 	cmds := [][]string{
+		{"uci", "set", "network." + iface + "=interface"},
 		{"uci", "set", "network." + iface + ".proto=" + WANProtoHostStatic},
 	}
 	if dev = strings.TrimSpace(dev); dev != "" {

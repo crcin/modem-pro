@@ -13,10 +13,14 @@ tools/zig/
 third_party/simcom-cm/bins/
 
 # 早期版本把产物写在仓库根目录，这些名字留着防手滑提交
-modemd
-modemd-arm64
-modemd-armv7
-modemd-mipsle
+# ⚠️ 必须带前导 / ：不带的时候 git 按"任意路径下同名文件/目录"匹配，
+#    结果把 files/packaging/openwrt/files/etc/init.d/modemd 和
+#    luci/files/www/luci-static/resources/view/modemd/ 整个目录一起吞掉 ——
+#    这正是"上游明明引用了 init.d/modemd 却找不到文件、菜单指向的 JS 视图一直缺失"的根因。
+/modemd
+/modemd-arm64
+/modemd-armv7
+/modemd-mipsle
 
 # 日志与运行时文件
 *.log
