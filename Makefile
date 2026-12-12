@@ -246,19 +246,19 @@ define Package/luci-app-modemd-pro/install
 				$(1)/usr/share/luci/menu.d/luci-app-modemd.json; \
 			echo "  luci-app-modemd-pro: 菜单标题写成简体中文" ;; \
 	esac
-	# ⚠️ Lua 视图 / JS 视图：**打包时就只装一套**
-	#   OpenWrt 23.05+ 的 ucode LuCI 带 Lua 兼容桥（由 luci-compat 提供 ucodebridge.lua），
-	#   桥会**优先渲染** view/modemd/*.htm，而这时 Lua 控制器并没有被 dispatcher 加载
-	#   ⇒ 页面直接 500（真机实测：Failed to load template 'modemd/overview'）。
-	#   postinst 里也有一段同样的清理逻辑，但那段在**镜像编译期**会被 IPKG_INSTROOT 提前
-	#   return 掉（预装 rootfs 时不跑脚本），所以必须在打包这里就决定：有 luci-compat
-	#   （= ucode 桥）就不打 Lua 那套，只留 JS 视图。
-	@if [ -n "$(CONFIG_PACKAGE_luci-compat)" ]; then \
-		echo "  luci-app-modemd-pro: ucode LuCI（有 luci-compat）→ 只装 JS 视图"; \
-		rm -rf $(1)/usr/lib/lua; \
-	else \
-		echo "  luci-app-modemd-pro: 老 Lua LuCI → Lua 控制器 + 视图"; \
-	fi
+	# ⚠️ Lua 视图 / JS 视图：**只装 JS 视图**
+	#   ucode LuCI（21.02+）只要装了 luci-lua-runtime 或 luci-compat 就会有
+	#   /usr/lib/lua/luci/ucodebridge.lua。桥会去加载 Lua 控制器，而 Lua 控制器注册的
+	#   overview/service 是 `template("modemd/...")` —— 本仓库里**根本没有这些 .htm 模板**
+	#   （历史上被 .gitignore 的 `modemd` 规则整目录吞掉了），于是必然 500：
+	#     Failed to load template 'modemd/overview': No such file or directory
+	#   真机（H29K / 本树 luci-base 26.346）实测：原来的判据只看 luci-compat，而这棵树里
+	#   装的是 luci-lua-runtime、luci-compat 并未安装 ⇒ 走进了 else 分支，Lua 控制器留在
+	#   镜像里把 menu.d 的 JS 视图挡掉，菜单能显示、点进去 500。
+	#   现在 JS 视图齐了（www/luci-static/resources/view/modemd/*.js），一律删掉 Lua 那套；
+	#   要支持 19.07 那种纯 Lua LuCI，得先把 .htm 模板补回来。
+	@rm -rf $(1)/usr/lib/lua
+	@echo "  luci-app-modemd-pro: 只装 JS 视图（www/luci-static/resources/view/modemd/）"
 endef
 
 ##############################################################################
