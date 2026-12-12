@@ -89,6 +89,10 @@ func autoWANForModem(mod *Modem) {
 	if st.State == dial.DialConnected && ValidAPN(st.APN) && !atparse.IsInternal(st.APN) {
 		rememberGoodDial(mod.ID, st.CID, st.APN, st.PDPType, mod.IMEI)
 	}
+	// 拨通了：清零"连续失败"计数（僵尸态复位的触发条件之一，见 netprov_zombie.go）
+	if st.State == dial.DialConnected {
+		autoDialSucceeded(mod.ID)
+	}
 	// USB 类型（决定主机侧怎么拨）：拨号状态里有就用，没有（比如没做过模组侧拨号）就问一次探测
 	kind := st.Kind
 	if strings.TrimSpace(kind) == "" {
@@ -127,6 +131,8 @@ func autoWANForModem(mod *Modem) {
 				dialNote = "模组侧拨号没成（" + err.Error() + "），主机侧拨号器不受影响"
 			} else {
 				dialNote = "模组侧还没拨上（" + err.Error() + "），接口先建好等它"
+				// 连续失败够多次、且模组明明附着着 ⇒ 后台做一次射频复位（见 netprov_zombie.go）
+				maybeResetZombie(mod)
 			}
 		}
 		st = mod.DialStatus()
