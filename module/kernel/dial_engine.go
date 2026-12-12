@@ -433,6 +433,13 @@ func (mod *Modem) Dial(req dial.DialRequest) (*dial.DialState, error) {
 		mod.dialStep("主机侧网卡候选", false, "本机没找到像模组数据口的网卡（可能主机侧拨号器还没拉起来）")
 	}
 
+	// 记住"这个 cid + APN 真的拨通过"：模组自身重启（USB 重新枚举）后运行期写的上下文会丢，
+	// 自动拨号要靠它把那条例重建出来（见 netprov.go 的 dialProfile）。
+	// 内部上下文（IMS / sos）不算 —— 它们不是上网用的。
+	if ValidAPN(apnInUse) && !atparse.IsInternal(apnInUse) {
+		rememberGoodDial(mod.ID, cid, apnInUse, typeInUse, mod.IMEI)
+	}
+
 	mod.dialUpdate(func(s *dial.DialState) {
 		s.State, s.StateText = dial.DialConnected, dial.DialStateText(dial.DialConnected)
 		s.IPv4, s.IPv6 = ipv4, ipv6

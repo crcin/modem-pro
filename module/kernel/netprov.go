@@ -84,9 +84,24 @@ type AutoWANInfo struct {
 var (
 	autoWANMu   sync.Mutex
 	autoWANByID = map[int]AutoWANInfo{}
-	// goodDialCID 每台模组"上次拨成功的 cid"
-	goodDialCID = map[int]int{}
+	// goodDial 每台模组"上次拨成功的数据上下文"（cid + 实际用的 APN）
+	goodDial = map[int]dialProfile{}
 )
+
+// dialProfile 上次真正拨通过的上下文。
+//
+// 为什么要把 APN 一起记下来（2026-12-12 真机）：FM350-GL 在 USB 重新枚举（模组自身重启）
+// 之后会把**运行期写进去**的 PDP 上下文整条抹掉，只剩出厂那几条（cid1 IMS / cid2 ctiot）。
+// 只记 cid 的话，重拨时 `APNForCID` 读不到 APN ⇒ 按"沿用模组配置"去激活一条不存在的
+// 上下文，必然失败；记着 APN 才能把那条例原样重建出来（AT+CGDCONT + AT+CGACT）。
+type dialProfile struct {
+	CID     int
+	APN     string
+	PDPType string
+	// IMEI 记下当时那台模组 —— 模组拔掉后 id 可能被另一台复用，靠它避免把上一台的 APN
+	// 写到新模组上（见 autoDialTry 里的比对）。
+	IMEI string
+}
 
 // setAutoWANInfo 记下最近一次结果
 func setAutoWANInfo(id int, info AutoWANInfo) {
@@ -97,18 +112,32 @@ func setAutoWANInfo(id int, info AutoWANInfo) {
 
 // rememberGoodDialCID 记住"这台模组哪个 cid 真的拨通过"，下次自动拨号先试它。
 // 内存级即可：拔插/重启后重试一遍候选列表，代价很小。
-func rememberGoodDialCID(id, cid int) {
+func rememberGoodDialCID(id, cid int) { rememberGoodDial(id, cid, "", "", "") }
+
+// rememberGoodDial 记住拨成功的 cid 与它实际用的 APN / PDP 类型（见 dialProfile）。
+func rememberGoodDial(id, cid int, apn, pdpType, imei string) {
+	if cid <= 0 {
+		return
+	}
 	autoWANMu.Lock()
-	goodDialCID[id] = cid
+	goodDial[id] = dialProfile{
+		CID:     cid,
+		APN:     strings.TrimSpace(apn),
+		PDPType: strings.TrimSpace(pdpType),
+		IMEI:    strings.TrimSpace(imei),
+	}
 	autoWANMu.Unlock()
 }
 
-// preferredDialCID 上次拨成功的 cid（0 = 还没记录过）
-func preferredDialCID(id int) int {
+// preferredDialProfile 上次拨成功的上下文（零值 = 还没记录过）
+func preferredDialProfile(id int) dialProfile {
 	autoWANMu.Lock()
 	defer autoWANMu.Unlock()
-	return goodDialCID[id]
+	return goodDial[id]
 }
+
+// preferredDialCID 上次拨成功的 cid（0 = 还没记录过）
+func preferredDialCID(id int) int { return preferredDialProfile(id).CID }
 
 // AutoWANInfoFor 取最近一次结果（ok=false 表示还没跑过 / 平台不支持）
 func AutoWANInfoFor(id int) (AutoWANInfo, bool) {

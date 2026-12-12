@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"modemd/module/atparse"
 	"modemd/module/config"
 	"modemd/module/dial"
 	"modemd/module/netdev"
@@ -82,6 +83,12 @@ func autoWANForModem(mod *Modem) {
 		return
 	}
 	st := mod.DialStatus()
+	// 兜底：进程刚重启 / 刚从断开恢复时，把**当前已经连上的**数据上下文记成 good profile ——
+	// 模组自己重启（USB 重新枚举）会把运行期写的上下文抹掉，只有记着 cid+APN 才能重建
+	// （见 netprov.go 的 dialProfile）。连着的每一轮都是同样的值，代价只是加锁写一次 map。
+	if st.State == dial.DialConnected && ValidAPN(st.APN) && !atparse.IsInternal(st.APN) {
+		rememberGoodDial(mod.ID, st.CID, st.APN, st.PDPType, mod.IMEI)
+	}
 	// USB 类型（决定主机侧怎么拨）：拨号状态里有就用，没有（比如没做过模组侧拨号）就问一次探测
 	kind := st.Kind
 	if strings.TrimSpace(kind) == "" {

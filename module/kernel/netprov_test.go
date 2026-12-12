@@ -1618,16 +1618,22 @@ func TestModemIDFromIface(t *testing.T) {
 }
 
 // TestForgetAutoWAN 模组拔掉后内存记账要清干净（同一个 id 以后可能被别的模组复用）
+//
+// ⚠️ 例外：记住的"上次拨成功的 cid+APN"（goodDial）**故意保留** —— 模组自己重启
+// （USB 重新枚举，FM350-GL 会把运行期写的上下文抹掉）走的就是这条清理路径，
+// 删了就没有东西可用来重建它丢掉的上下文了（见 dialProfile；id 被别的模组复用
+// 由 autoDialTry 里的 IMEI 比对兜住）。
 func TestForgetAutoWAN(t *testing.T) {
 	setAutoWANInfo(42, AutoWANInfo{At: time.Now(), Iface: "modem42", Created: true})
-	rememberGoodDialCID(42, 3)
+	rememberGoodDial(42, 3, "ctnet", "IPV4V6", "860000000000001")
 	autoDialTried[42] = time.Now()
 	forgetAutoWAN(42)
 	if _, ok := AutoWANInfoFor(42); ok {
 		t.Error("接口结果该被清掉")
 	}
-	if preferredDialCID(42) != 0 {
-		t.Error("记住的 cid 该被清掉")
+	prof := preferredDialProfile(42)
+	if prof.CID != 3 || prof.APN != "ctnet" || prof.IMEI != "860000000000001" {
+		t.Errorf("拨号档案不该被清掉（模组重启后要靠它重建上下文），实际 %+v", prof)
 	}
 	autoDialMu.Lock()
 	_, tried := autoDialTried[42]

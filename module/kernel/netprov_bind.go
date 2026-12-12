@@ -290,7 +290,9 @@ func unquoteUCIValue(v string) string {
 func forgetAutoWAN(id int) {
 	autoWANMu.Lock()
 	delete(autoWANByID, id)
-	delete(goodDialCID, id)
+	// ⚠️ goodDial **故意不删**：模组自己重启（USB 重新枚举）时走的也是这条路径，
+	// 删了就没有"上次拨成功的 cid+APN"可用来重建上下文了（FM350-GL 会丢运行期上下文）。
+	// id 被别的模组复用时由 autoDialTry 里的 IMEI 比对兜住。
 	autoWANMu.Unlock()
 	autoDialMu.Lock()
 	delete(autoDialTried, id)

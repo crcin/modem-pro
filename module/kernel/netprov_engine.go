@@ -17,6 +17,7 @@ import (
 	"modemd/module/dial"
 	"modemd/module/hostnic"
 	"runtime"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -81,12 +82,23 @@ func autoDialTry(mod *Modem) (*dial.DialState, error) {
 		ctxs = st.Contexts
 	}
 	cands := AutoDialCandidates(ctxs, preferredDialCID(mod.ID))
+	prof := preferredDialProfile(mod.ID)
+	// id 可能被另一台模组复用（拔掉后忘记记账）：IMEI 对不上就别拿上一台的 APN 去重建。
+	if prof.IMEI != "" && mod.IMEI != "" && prof.IMEI != mod.IMEI {
+		prof = dialProfile{}
+	}
 	var lastErr error
 	for i, cid := range cands {
 		if i >= 3 {
 			break // 一轮最多试 3 个，别把循环拖太久
 		}
 		apn := APNForCID(ctxs, cid)
+		// 模组重新枚举（自身重启）会把运行期上下文抹掉（FM350-GL 实测，见 dialProfile）：
+		// 候选里的 cid 读不到 APN 时，用上次拨成功记下的那组把它重建出来，
+		// 而不是拿空 APN 去激活一条已经不存在的上下文。
+		if !ValidAPN(apn) && cid == prof.CID {
+			apn = prof.APN
+		}
 		if !ValidAPN(apn) {
 			apn = "" // 模组上报的 APN 不合法就别往配置里写
 		}
@@ -94,7 +106,16 @@ func autoDialTry(mod *Modem) (*dial.DialState, error) {
 			zap.String("apn", apn), zap.Int("try", i+1), zap.Int("candidates", len(cands)))
 		st, err := mod.Dial(dial.DialRequest{CID: cid, APN: apn})
 		if err == nil {
-			rememberGoodDialCID(mod.ID, cid)
+			apnUsed, pdpUsed := apn, prof.PDPType
+			if st != nil {
+				if a := strings.TrimSpace(st.APN); a != "" {
+					apnUsed = a
+				}
+				if st.PDPType != "" {
+					pdpUsed = st.PDPType
+				}
+			}
+			rememberGoodDial(mod.ID, cid, apnUsed, pdpUsed, mod.IMEI)
 			return st, nil
 		}
 		lastErr = err
