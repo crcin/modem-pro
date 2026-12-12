@@ -1789,3 +1789,34 @@ func TestAutoWANInfoStore(t *testing.T) {
 		t.Error("没结果的模组载荷应是 nil")
 	}
 }
+
+// TestGoodDialPersists 拨号档案要落盘：modemd 重启后（进程内存没了）还能读回来，
+// 否则模组自重启抹掉上下文、modemd 又恰好重启过时，自动拨号就只剩出厂那两条必然失败的候选
+// （2026-12-12 真机踩到）。
+func TestGoodDialPersists(t *testing.T) {
+	oldFile, oldMap, oldLoaded := goodDialFile, goodDial, goodDialLoaded
+	goodDialFile = filepath.Join(t.TempDir(), "good_dial.json")
+	autoWANMu.Lock()
+	goodDial, goodDialLoaded = map[int]dialProfile{}, false
+	autoWANMu.Unlock()
+	defer func() {
+		autoWANMu.Lock()
+		goodDialFile, goodDial, goodDialLoaded = oldFile, oldMap, oldLoaded
+		autoWANMu.Unlock()
+	}()
+
+	rememberGoodDial(7, 3, "ctnet", "IPV4V6", "860000000000007")
+
+	// 模拟 modemd 重启：清掉内存再读
+	autoWANMu.Lock()
+	goodDial, goodDialLoaded = map[int]dialProfile{}, false
+	autoWANMu.Unlock()
+
+	got := preferredDialProfile(7)
+	if got.CID != 3 || got.APN != "ctnet" || got.PDPType != "IPV4V6" || got.IMEI != "860000000000007" {
+		t.Fatalf("落盘的档案没读回来：%+v", got)
+	}
+	if preferredDialCID(7) != 3 {
+		t.Error("preferredDialCID 该从落盘档案里取到 3")
+	}
+}

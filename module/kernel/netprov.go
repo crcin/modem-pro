@@ -16,10 +16,13 @@ package kernel
 //  3. 找不到防火墙区就只建接口、跳过防火墙那一步（不瞎猜分区）。
 
 import (
+	"encoding/json"
 	"modemd/module/config"
 	"modemd/module/dial"
 	"modemd/module/netdev"
 	"modemd/module/netprov"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,7 +89,71 @@ var (
 	autoWANByID = map[int]AutoWANInfo{}
 	// goodDial 每台模组"上次拨成功的数据上下文"（cid + 实际用的 APN）
 	goodDial = map[int]dialProfile{}
+	// goodDialLoaded 是否已经从磁盘读过一次（goodDialFile 不存在也算读过）
+	goodDialLoaded bool
 )
+
+// goodDialFile 把 goodDial 落盘的地方（跟 config.toml 同一个目录）。
+//
+// 为什么必须落盘（2026-12-12 真机）：只放内存的话，**modemd 一重启就忘**。
+// 实测踩到：模组自重启抹掉了 cid3/ctnet，正好这时 modemd 也被重启过一次 ⇒
+// 内存里的记忆没了，自动拨号只剩 cid2/ctiot、cid1/IMS 两条出厂的，全被拒 ⇒ 一直没网。
+// 路由器重启（升级固件、断电）之后更是必然如此。
+var goodDialFile = "/etc/modemd/good_dial.json"
+
+// loadGoodDialLocked 首次访问时把磁盘上的记忆读进内存（调用方已持 autoWANMu）。
+//
+// 读失败（文件不存在 / 格式坏了）就当没记过：候选列表照旧，不会比不落盘更糟。
+func loadGoodDialLocked() {
+	if goodDialLoaded {
+		return
+	}
+	goodDialLoaded = true
+	b, err := os.ReadFile(goodDialFile)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	var m map[int]dialProfile
+	if err := json.Unmarshal(b, &m); err != nil || m == nil {
+		return
+	}
+	for id, p := range m {
+		if p.CID > 0 {
+			goodDial[id] = p
+		}
+	}
+}
+
+// saveGoodDialLocked 把记忆原子地写回磁盘（调用方已持 autoWANMu）。
+//
+// 写失败只当没落盘（比如只读根、目录不在）：内存里那份仍然有效，不影响本次运行。
+func saveGoodDialLocked() {
+	dir := filepath.Dir(goodDialFile)
+	if _, err := os.Stat(dir); err != nil {
+		return // 没有这个目录就别硬造：这功能只在 OpenWrt 上有意义
+	}
+	b, err := json.MarshalIndent(goodDial, "", " ")
+	if err != nil {
+		return
+	}
+	f, err := os.CreateTemp(dir, ".good_dial-*")
+	if err != nil {
+		return
+	}
+	tmp := f.Name()
+	if _, err = f.Write(b); err == nil {
+		err = f.Chmod(0o600) // 里面有 IMEI，别给所有人读
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, goodDialFile)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+}
 
 // dialProfile 上次真正拨通过的上下文。
 //
@@ -120,12 +187,14 @@ func rememberGoodDial(id, cid int, apn, pdpType, imei string) {
 		return
 	}
 	autoWANMu.Lock()
+	loadGoodDialLocked()
 	goodDial[id] = dialProfile{
 		CID:     cid,
 		APN:     strings.TrimSpace(apn),
 		PDPType: strings.TrimSpace(pdpType),
 		IMEI:    strings.TrimSpace(imei),
 	}
+	saveGoodDialLocked()
 	autoWANMu.Unlock()
 }
 
@@ -133,6 +202,7 @@ func rememberGoodDial(id, cid int, apn, pdpType, imei string) {
 func preferredDialProfile(id int) dialProfile {
 	autoWANMu.Lock()
 	defer autoWANMu.Unlock()
+	loadGoodDialLocked()
 	return goodDial[id]
 }
 
