@@ -33,8 +33,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// dialTypeTTL USB 类型识别结果的缓存时长
-const dialTypeTTL = 30 * time.Second
+// dialTypeTTL USB 类型识别结果的缓存时长（USB 模式需重启模组才变，5 分钟足够新；
+// 以前 30 秒导致后台每 30 秒发一条 AT+GTUSBMODE? 之类查询）。
+const dialTypeTTL = 5 * time.Minute
 
 // DialTypeInfo USB 类型识别结果（页面「模块 USB 类型」卡片显示它）
 type DialTypeInfo struct {

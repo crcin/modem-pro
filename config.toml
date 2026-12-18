@@ -12,9 +12,10 @@ listen = "0.0.0.0:9527"
 scan_interval = 3
 # WebSocket 信号推送间隔（秒）；网络/运营商状态使用下面独立的 network_interval。
 # 0 = 只推事件（新短信 / 热插拔 / 扫描完成 / 锁网变更）。没人连 /ws 时不会发任何 AT 指令。
-push_interval = 1
-# 网络制式/运营商状态查询间隔（秒）。
-network_interval = 3
+# 这里给了 5：开着网页时信号查询 5 秒一次，减少基站信号 AT 刷屏（原来 1 秒一次）。
+push_interval = 5
+# 网络制式/运营商状态查询间隔（秒）。开着网页时按此周期查注册/制式/频段。
+network_interval = 15
 # 上行/下行速度的采样推送间隔（秒），默认 1。速度由流量计数器差分得出，
 # 单独走更短的节拍以免受 push_interval 影响。
 traffic_interval = 1
@@ -58,7 +59,7 @@ sms_memory = "SM"
 #                     ⚠️ 程序只在 **ICCID/IMSI 真的变了** 时才认为换卡；拔卡/插卡/读卡抖动都不会复位。
 # 检出后还会重配一次“按卡”的短信设置（存储区 CPMS + 新短信上报 CNMI），
 # 并清掉缓存的 ICCID/IMSI/本机号码，界面上下次一读就是新卡。
-hotswap_interval = "20s"
+hotswap_interval = "60s"
 hotswap_reset = false
 
 [net]
@@ -87,6 +88,10 @@ hotswap_reset = false
 # 默认 true；只在 Linux/OpenWrt 上真正动手，Windows / 桌面 Linux 上是空操作。
 # ⚠️ 同名接口已存在就**不动它**（手工配置优先），只在真没有时才建。
 auto_wan = true
+# 自动组网循环间隔（默认 "15s"）。每轮只查一次 AT+CGPADDR 对齐静态地址
+# （AT+CGCONTRDP 的 DNS 同一 IP 下会缓存 10 分钟）；调大（如 "30s"/"60s"）
+# 可进一步减少 AT 查询，代价是模组重拨换 IP 后最多多等这么久才更新网卡配置。
+# auto_wan_interval = "15s"
 # 接口模式（[net] wan_mode，2026-10-13 新增）。三种取值：
 #   "modem_pro"（**默认**）—— 只用一张接口（proto=modem_pro），IPv4+IPv6 都在它上面。
 #                           IPv6 前缀自动跟随上联（RFC 7278），不用 modemd 再写 ip6prefix。

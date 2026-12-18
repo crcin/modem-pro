@@ -86,6 +86,12 @@ type Modem struct {
 	usbNetQueryMu  sync.Mutex
 	usbNetStatus   *CFUNStatus
 	usbNetStatusAt time.Time
+	// pdpDNSCache*：静态绑定类机型（FM350）的 AT+CGCONTRDP 结果缓存。
+	// 同一 IP + cid 下 DNS 不会变，没必要每个组网周期都问一次（社区反馈该指令会让 FM350 崩溃）。
+	pdpDNSCacheMu  sync.Mutex
+	pdpDNSCacheKey string
+	pdpDNSCacheDNS []string
+	pdpDNSCacheAt  time.Time
 	// 组网模式偏好的"设备枚举"结果（`AT+XXX=?` 只问一次，失败也不再问）：
 	// 已取证的码表不够用时（如 Foxconn 只知 10），用设备自报的取值把下拉补全
 	modeEnumMu   sync.Mutex

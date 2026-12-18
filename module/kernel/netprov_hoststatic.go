@@ -223,6 +223,37 @@ func (m *Modem) QueryPDPDNSFor(cid int) []string {
 	return HostStaticDNSFromCGCONTRDP(resp)
 }
 
+// hostStaticDNSCacheTTL 静态绑定类机型 DNS 缓存时长：同一 IP/cid 下 AT+CGCONTRDP 结果不会变，
+// 没必要每轮组网都问一遍（社区报告该指令可能触发 FM350 固件崩溃）。
+const hostStaticDNSCacheTTL = 10 * time.Minute
+
+// hostStaticDNS 取 DNS：命中缓存就不发 AT+CGCONTRDP；
+// IP 或 cid 变了、缓存过期、或上次没拿到（空）时重新问一次，拿到就缓存。
+func (m *Modem) hostStaticDNS(ip string, cid int) []string {
+	if m == nil {
+		return nil
+	}
+	key := ip + "|" + strconv.Itoa(cid)
+	m.pdpDNSCacheMu.Lock()
+	if m.pdpDNSCacheKey == key && len(m.pdpDNSCacheDNS) > 0 &&
+		time.Since(m.pdpDNSCacheAt) < hostStaticDNSCacheTTL {
+		dns := append([]string(nil), m.pdpDNSCacheDNS...)
+		m.pdpDNSCacheMu.Unlock()
+		return dns
+	}
+	m.pdpDNSCacheMu.Unlock()
+
+	dns := m.QueryPDPDNSFor(cid)
+	if len(dns) > 0 {
+		m.pdpDNSCacheMu.Lock()
+		m.pdpDNSCacheKey = key
+		m.pdpDNSCacheDNS = append([]string(nil), dns...)
+		m.pdpDNSCacheAt = time.Now()
+		m.pdpDNSCacheMu.Unlock()
+	}
+	return dns
+}
+
 // HostStaticPlanFor 用模组报的地址 + DNS 组装一份静态计划（掩码固定 /24）。
 // 地址不可用（空 / 不是 IPv4 / IPv6）时返回 false —— 静态绑定没有地址就**不能建接口**，
 // 建了 netifd 也是 pending，页面上只是多一张空接口。
@@ -272,7 +303,7 @@ func HostStaticPlanFromDial(iface string, st *dial.DialState, mod *Modem) (hostn
 	}
 	var dns []string
 	if mod != nil {
-		dns = mod.QueryPDPDNSFor(cid)
+		dns = mod.hostStaticDNS(ip, cid)
 	}
 	return HostStaticPlanFor(iface, ip, dns)
 }

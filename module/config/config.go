@@ -100,6 +100,9 @@ type Config struct {
 		// AutoWAN 总开关。默认 true（不写也算开，见 Load）；只在 Linux+OpenWrt 上真正动手，
 		// Windows 上是空操作（那边的网卡/防火墙是 netsh 那套，不碰）。
 		AutoWAN bool `toml:"auto_wan"`
+		// AutoWANInterval 自动组网循环间隔（默认 15s）。每轮问一次 AT+CGPADDR 拿本机地址
+		// （AT+CGCONTRDP 的 DNS 按 IP/cid 缓存 10 分钟）；调大可减少后台 AT 流量。
+		AutoWANInterval time.Duration `toml:"auto_wan_interval"`
 		// AutoDial 自动做“模组侧拨号”（写 APN → 激活 PDP）。
 		//
 		// ⚠️ **主机侧拨号的类型（QMI / MBIM）不靠它上网**：那种模组的数据通道由主机侧拨号器
@@ -422,6 +425,9 @@ func Load() error {
 	// metric 默认 20（不抢路由器原有 WAN 的默认路由），防火墙区默认 wan。
 	if !md.IsDefined("net", "auto_wan") {
 		Cfg.Net.AutoWAN = true
+	}
+	if Cfg.Net.AutoWANInterval <= 0 {
+		Cfg.Net.AutoWANInterval = 15 * time.Second
 	}
 	if !md.IsDefined("net", "auto_dial") {
 		Cfg.Net.AutoDial = true

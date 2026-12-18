@@ -163,6 +163,13 @@ func ensureWANInterfaceEarly(mod *Modem) {
 	if mod == nil {
 		return
 	}
+	// 接口已经建好就直接返回：autoWANForModem 后面同样会调 ensureModemWAN，
+	// 这里再调一遍只会把 AT+CGPADDR / AT+CGCONTRDP 重复问一轮（每轮白问两条）。
+	if iface := WANInterfaceName(mod.ID); iface != "" {
+		if cur, err := uciGet("network." + iface + ".proto"); err == nil && strings.TrimSpace(cur) != "" {
+			return
+		}
+	}
 	dataDev, _, err := pickModemNetdev(mod)
 	if err != nil || strings.TrimSpace(dataDev) == "" {
 		return // 网卡还没枚举出来，等下一轮

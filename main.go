@@ -114,7 +114,7 @@ func main() {
 	// OpenWrt 自动组网：模组上线就拨号，并把模组那张网卡接成 WAN（UCI + 防火墙）——
 	// 新插上的模组不用去 LuCI 手工建接口就能上网。其他平台是空操作。
 	if kernel.AutoWANEnabled() {
-		go kernel.AutoWANLoop(mgr, 15*time.Second)
+		go kernel.AutoWANLoop(mgr, config.Cfg.Net.AutoWANInterval)
 	}
 	// 波动记录的连续采样（默认关闭）：只在前端没连推送时跑，
 	// 有人看的时候由推送循环顺便记录，不重复占串口。
