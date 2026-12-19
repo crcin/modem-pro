@@ -32,14 +32,14 @@ import (
 // sysPushInterval 主机占用的推送间隔（默认 1 秒：用户要求每秒一条，读数只花 /proc，代价可忽略）
 const sysPushInterval = 1 * time.Second
 
-// sysTempEvery 每多少拍刷一次模组温度（60 × 1s = 60 秒）。
+// sysTempEvery 每多少拍刷一次模组温度（120 × 1s = 120 秒）。
 //
 // 为什么要它：模组温度平时**只在网页端打开「模组状态」时**才查（QueryModemStatus），
 // 没人开网页时缓存在 mod.ModemStatus 里就是空的 ⇒ 屏幕 INFO 页的 TEMP 恒为 0。
 // 这里按分钟级单独读一次（一条 AT+QTEMP；展锐 F50 那类直接读内核温度区，零 AT），
 // ⚠️ **不写回 mod.ModemStatus** —— 那张卡片是整包读出来的，
 // 只塞一个温度进去会让网页端拿到一份"看着新鲜但缺字段"的状态。
-const sysTempEvery = 60
+const sysTempEvery = 120
 
 // cpuTimes 一次 /proc/stat 的 CPU 累计节拍（jiffies）
 type cpuTimes struct {

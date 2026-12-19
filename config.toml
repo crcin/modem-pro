@@ -88,10 +88,10 @@ hotswap_reset = false
 # 默认 true；只在 Linux/OpenWrt 上真正动手，Windows / 桌面 Linux 上是空操作。
 # ⚠️ 同名接口已存在就**不动它**（手工配置优先），只在真没有时才建。
 auto_wan = true
-# 自动组网循环间隔（默认 "15s"）。每轮只查一次 AT+CGPADDR 对齐静态地址
-# （AT+CGCONTRDP 的 DNS 同一 IP 下会缓存 10 分钟）；调大（如 "30s"/"60s"）
+# 自动组网循环间隔（默认 "30s"）。每轮只查一次 AT+CGPADDR 对齐静态地址
+# （AT+CGCONTRDP 的 DNS 同一 IP 下会缓存 10 分钟）；调大（如 "60s"）
 # 可进一步减少 AT 查询，代价是模组重拨换 IP 后最多多等这么久才更新网卡配置。
-# auto_wan_interval = "15s"
+auto_wan_interval = "30s"
 # 接口模式（[net] wan_mode，2026-10-13 新增）。三种取值：
 #   "modem_pro"（**默认**）—— 只用一张接口（proto=modem_pro），IPv4+IPv6 都在它上面。
 #                           IPv6 前缀自动跟随上联（RFC 7278），不用 modemd 再写 ip6prefix。
