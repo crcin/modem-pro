@@ -99,8 +99,21 @@ func WAN6CustomRulesBlock(devs []string, hasIP6tables bool) string {
 	b.WriteString(Wan6RulesBegin + "\n")
 	b.WriteString("# 模组 WAN6：DNS 重定向 + IPv6 MASQUERADE。由 5G终端（modemd）按实际网卡自动维护，\n")
 	b.WriteString("# 每次整段重写 ⇒ 段落内手工改动会被覆盖；模组不在/不是要处理的型号时整段自动消失。\n")
-	for _, argv := range WAN6FirewallRuleArgs(list, hasIP6tables) {
-		b.WriteString(wan6CustomRulesLine(argv))
+	// fw4（nftables）固件上根本没有 iptables/ip6tables 命令，写旧命令会在
+	// firewall reload 时整段 `not found`。直接往 fw4 的 inet 表里加等价 nft 规则；
+	// 先 list … grep 查一遍再加，重复 source 也不会叠加。
+	writeRule := func(chain, rule string) {
+		b.WriteString("nft list chain inet fw4 " + chain + " 2>/dev/null | grep -q '" + rule +
+			"' || nft add rule inet fw4 " + chain + " " + rule + "\n")
+	}
+	writeRule("dstnat", "meta nfproto ipv4 udp dport 53 redirect to :53")
+	writeRule("dstnat", "meta nfproto ipv4 tcp dport 53 redirect to :53")
+	if hasIP6tables {
+		writeRule("dstnat", "meta nfproto ipv6 udp dport 53 redirect to :53")
+		writeRule("dstnat", "meta nfproto ipv6 tcp dport 53 redirect to :53")
+		for _, d := range list {
+			writeRule("srcnat", "meta nfproto ipv6 oifname "+d+" masquerade")
+		}
 	}
 	b.WriteString(Wan6RulesEnd + "\n")
 	return b.String()

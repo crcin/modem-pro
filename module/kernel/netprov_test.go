@@ -743,16 +743,16 @@ func TestWAN6CustomRulesBlock(t *testing.T) {
 	for _, want := range []string{
 		netprov.Wan6RulesBegin,
 		netprov.Wan6RulesEnd,
-		// 5 条本体（-A 形态）
-		"iptables -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 53",
-		"iptables -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-ports 53",
-		"ip6tables -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 53",
-		"ip6tables -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-ports 53",
+		// 5 条本体（nft add 形态）
+		"nft add rule inet fw4 dstnat meta nfproto ipv4 udp dport 53 redirect to :53",
+		"nft add rule inet fw4 dstnat meta nfproto ipv4 tcp dport 53 redirect to :53",
+		"nft add rule inet fw4 dstnat meta nfproto ipv6 udp dport 53 redirect to :53",
+		"nft add rule inet fw4 dstnat meta nfproto ipv6 tcp dport 53 redirect to :53",
 		// 每个网卡一条（去重 + 排序 + 丢掉非法名）
-		"ip6tables -t nat -A POSTROUTING -o eth2 -j MASQUERADE",
-		"ip6tables -t nat -A POSTROUTING -o usb0 -j MASQUERADE",
-		// 幂等：每条都先 -C 查
-		"ip6tables -t nat -C POSTROUTING -o usb0 -j MASQUERADE 2>/dev/null || ip6tables -t nat -A POSTROUTING -o usb0 -j MASQUERADE",
+		"nft add rule inet fw4 srcnat meta nfproto ipv6 oifname eth2 masquerade",
+		"nft add rule inet fw4 srcnat meta nfproto ipv6 oifname usb0 masquerade",
+		// 幂等：每条都先 list | grep 查
+		"nft list chain inet fw4 srcnat 2>/dev/null | grep -q 'meta nfproto ipv6 oifname usb0 masquerade' || nft add rule inet fw4 srcnat meta nfproto ipv6 oifname usb0 masquerade",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("规则块里缺少 %q\n---\n%s", want, text)
@@ -769,8 +769,8 @@ func TestWAN6CustomRulesBlock(t *testing.T) {
 		}
 	}
 	// 没有 ip6tables 的机器只出 IPv4 那两条（注释里出现 "MASQUERADE" 不算）
-	if got := netprov.WAN6CustomRulesBlock([]string{"usb0"}, false); strings.Contains(got, "ip6tables -t nat") || strings.Contains(got, "-j MASQUERADE") {
-		t.Errorf("没有 ip6tables 时不该出 ip6tables 命令：\n%s", got)
+	if got := netprov.WAN6CustomRulesBlock([]string{"usb0"}, false); strings.Contains(got, "nfproto ipv6") || strings.Contains(got, "masquerade") {
+		t.Errorf("没有 ip6tables 时不该出 IPv6 命令：\n%s", got)
 	}
 	// 顺序稳定 ⇒ 同一组设备（顺序不同）必须生成一模一样的内容（否则每轮都重写文件 + reload 防火墙）
 	if a, b := netprov.WAN6CustomRulesBlock([]string{"usb0", "eth2"}, true), netprov.WAN6CustomRulesBlock([]string{"eth2", "usb0"}, true); a != b {
@@ -806,8 +806,8 @@ func TestMergeWAN6CustomRules(t *testing.T) {
 	}
 	// ③ 换一批网卡 ⇒ 整段替换，用户那段还在、我们的块只有一段
 	got3, changed3 := netprov.MergeWAN6CustomRules(got, netprov.WAN6CustomRulesBlock([]string{"eth2"}, true))
-	if !changed3 || !strings.Contains(got3, "我自己写的") || strings.Contains(got3, "-o usb0") ||
-		!strings.Contains(got3, "-o eth2") || strings.Count(got3, netprov.Wan6RulesBegin) != 1 {
+	if !changed3 || !strings.Contains(got3, "我自己写的") || strings.Contains(got3, "oifname usb0") ||
+		!strings.Contains(got3, "oifname eth2") || strings.Count(got3, netprov.Wan6RulesBegin) != 1 {
 		t.Errorf("替换失败：\n%s", got3)
 	}
 	// ④ block="" ⇒ 把块删掉，用户那段原样保留（"模块不在就去掉自定义里的配置"）
