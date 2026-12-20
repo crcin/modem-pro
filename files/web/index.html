@@ -1407,11 +1407,20 @@
           <button class="act ghost" id="btnChgClear">清空</button>
         </div>
       </div>
+      <div class="row" style="margin-top:8px">
+        <label class="muted" for="chgRefresh">刷新频率</label>
+        <input id="chgRefresh" type="number" min="1" max="3600" step="1" value="5" style="width:88px"
+               title="波动记录/信号推送刷新频率（1~3600 秒）">
+        <span class="muted">秒</span>
+        <button class="act ghost sm" id="btnChgRefresh" title="应用新的刷新频率并写回配置">应用</button>
+        <span class="muted" id="chgRefreshHint">默认 5 秒；调大纲更省串口，调小刷新更快。</span>
+      </div>
       <div class="muted" id="chgMeta"></div>
       <div id="chgCurrent" style="margin-top:10px"></div>
       <p class="muted" style="margin:10px 0 0">
         记录来源：已有的查询（推送循环每轮信号、每 3 轮网络、基站扫描、手动刷新），
         <b>不额外发 AT</b>；所以默认"有人在看"时才有记录。
+        刷新频率可在上方修改（写回 <code>server.push_interval</code>，立即生效）。
         时间线只列<b>网络/链路</b>变化——信号变化在上方曲线用空心圆点标出，不在这里重复刷屏。
         要 7×24 连续记录，把 <code>server.change_interval</code> 设为正数（秒）。
         只在内存里保留最近 500 条，重启即清空。
@@ -1449,6 +1458,7 @@
         </select>
         <button class="act ghost" id="btnNetScan" title="让模组自己搜：列出可见运营商 + 主动扫到的小区">主动扫网</button>
         <button class="act danger" id="btnNetScanStop" title="立即中断正在进行的主动扫网（模组的全网搜索可能要几分钟，等不了就点这里）" disabled>停止扫描</button>
+        <button class="act ghost" id="btnNetCellUnlock" title="解除小区锁定（等同「锁网 → 锁小区」的解除；按该页当前制式下发）">解除锁频</button>
         <span class="muted" id="netScanHint">
           主动扫网 = 让模组<b>自己搜</b>（<code>AT+COPS=?</code> 可见运营商，部分固件还能扫小区）；
           制式选 <b>LTE+NR</b> 会两个各扫一遍再合并（多花十几秒）；
@@ -2684,6 +2694,8 @@ const q = () => '?modem_id=' + curId;
 let chgData = { entries: [], current: [], total: 0, max: 500 };
 const lastChange = {}; // 每模组最近一条变化，供概览卡片展示
 let lastChgPushAt = 0; // 最近一次收到 changes 推送的时间（定时重算时要避开刚推过的）
+let chgRefreshSec = 5; // 波动记录刷新频率（秒，服务端 push_interval 同步）
+let chgRefreshTimer = null;
 
 /* WS 推送的 changes 是"按时间升序"的新条目数组 */
 function applyChanges(id, list) {
@@ -2715,6 +2727,9 @@ async function loadChanges() {
   const limit = Number($('#chgLimit').value || 200);
   const path = '/api/changes?limit=' + limit + (all ? '' : '&modem_id=' + curId);
   chgData = await api(path);
+  if (chgData.refresh_interval && Number(chgData.refresh_interval) !== chgRefreshSec) {
+    applyChgRefresh(chgData.refresh_interval);
+  }
   // 「当前值」的 Since 是后端的 ISO 字符串，这里不转换 —— sinceMs() 会归一化，
   // 并在页面停留期间由 tickHeld() 自己走秒。
   if (!all && chgData.entries && chgData.entries.length) {
@@ -2722,6 +2737,25 @@ async function loadChanges() {
     renderLastChange(curId);
   }
   renderChanges();
+}
+
+// applyChgRefresh 应用刷新频率：服务端 push_interval 控制信号/波动推送节拍，
+// 前端也按同样间隔做兜底刷新（WS 断开或漏推时从接口补齐），并把值显示在设置框里。
+function applyChgRefresh(sec) {
+  sec = parseInt(sec, 10);
+  if (!(sec >= 1 && sec <= 3600)) return;
+  chgRefreshSec = sec;
+  const inp = $('#chgRefresh');
+  if (inp && document.activeElement !== inp) inp.value = String(sec);
+  const hint = $('#chgRefreshHint');
+  if (hint) hint.textContent = `当前 ${sec} 秒刷新一次（1~3600 秒，会写回配置）`;
+  if (chgRefreshTimer) clearInterval(chgRefreshTimer);
+  chgRefreshTimer = setInterval(() => {
+    if (activeTab() !== 'changes' || !modems.length) return;
+    if (document.activeElement !== inp) tickHeld();
+    loadChanges().catch(() => {});
+    if (!(wsLive && ws && ws.readyState === 1)) loadSigHistory(curId, true).catch(() => {});
+  }, sec * 1000);
 }
 
 // onChangesCleared：收到「已清空」事件（别的页面点的清空）后本页一起清。
@@ -7519,10 +7553,13 @@ document.addEventListener('click', e => {
       (body.pcid === undefined ? '（仅频点）' : ` / PCI ${body.pcid}`));
   });
 });
-$('#btnCellUnlock').onclick = e => run(e.target, async () => {
+// 小区锁定解除：锁网 → 锁小区 的「解除」与基站扫描页的「解除锁频」共用
+async function unlockCellLock() {
   renderLock(await post('/api/lock/cell', { modem_id: curId, tech: $('#cellTech').value, lock_type: 0 }));
   toast('小区锁定已解除');
-});
+}
+$('#btnCellUnlock').onclick = e => run(e.target, () => unlockCellLock());
+$('#btnNetCellUnlock').onclick = e => run(e.target, () => unlockCellLock());
 
 $('#btnSmsRead').onclick = e => run(e.target, async () => {
   await loadSMS();
@@ -7629,6 +7666,13 @@ $('#smsList').onclick = e => {
 $('#btnChanges').onclick = e => run(e.target, async () => {
   await loadChanges();
   toast('波动记录已刷新');
+});
+$('#btnChgRefresh').onclick = e => run(e.target, async () => {
+  const sec = parseInt(($('#chgRefresh') || {}).value, 10);
+  if (!(sec >= 1 && sec <= 3600)) throw new Error('刷新频率请填 1~3600 的整数秒');
+  const r = await post('/api/changes/refresh', { seconds: sec });
+  applyChgRefresh((r && r.refresh_interval) || sec);
+  toast(`波动记录刷新频率已设为 ${sec} 秒`);
 });
 $('#btnChgClear').onclick = e => {
   const btn = e.target;
@@ -8378,6 +8422,7 @@ const RAW_APIS = [
   { g: '波动记录', m: 'GET', p: '/api/changes?modem_id=0&limit=20', d: '变化时间线 + 当前值' },
   { g: '波动记录', m: 'GET', p: '/api/signal/history?modem_id=0&minutes=15', d: '信号采样历史' },
   { g: '波动记录', m: 'POST', p: '/api/changes/clear', d: '清空记录与采样', b: { modem_id: 0 } },
+  { g: '波动记录', m: 'POST', p: '/api/changes/refresh', d: '设置刷新频率（写回 server.push_interval）', b: { seconds: 5 } },
   { g: '信号/网络', m: 'GET', p: '/api/airplane?modem_id=0', d: '读飞行模式（AT+CFUN?）' },
   { g: '信号/网络', m: 'POST', p: '/api/airplane/set', d: '开关飞行模式（AT+CFUN=4/1）', b: { modem_id: 0, enabled: true } },
   { g: 'USB 网卡', m: 'GET', p: '/api/usbnet?modem_id=0', d: '读 USB 网卡模式（含本机指令 / 取值表 / 说明）' },
@@ -8644,10 +8689,6 @@ setInterval(() => {
   if (tab === 'logs' && !(wsLive && ws && ws.readyState === 1)) loadLogs(true).catch(() => {});
   // 5 秒就地重算「已保持多久」（纯本地计算，不动接口、不重画表格）
   if (tab === 'changes') tickHeld();
-  // 30 秒重算一次；刚收到推送就跳过（避免与增量追加重复）
-  if (tab === 'changes' && modems.length && slowTick % 6 === 0 && Date.now() - lastChgPushAt > 6000) {
-    loadChanges().catch(() => {});
-  }
   // 60 秒重读一次 SIM/温度/时钟（受 STATUS_TTL_MS 限制，不会反复读）
   if (tab === 'overview' && slowTick % 12 === 0) loadModemStatus(curId, true);
   // 60 秒重读一次参数：PDP 的**激活状态**会自己变（断线重连、重置模组后激活的上下文会换），
@@ -9035,6 +9076,7 @@ showLockSub(lsGet(LOCK_SUB_KEY, LOCK_SUBS[0]), { save: false });
 // 「主动扫网」的等待时长（3~10 分钟）也记住；存的值不在选项里时浏览器会忽略，届时走默认 3
 const savedScanMin = String(lsGet('netScanMinutes', ''));
 if (savedScanMin && $('#netScanMinutes')) $('#netScanMinutes').value = savedScanMin;
+applyChgRefresh(Number(($('#chgRefresh') || {}).value) || 5);
 // 拨号总开关也是全局的：没有模组时也要显示成正确的"开"（默认就是开）
 renderDialEnable(null);
 

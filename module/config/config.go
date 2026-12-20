@@ -626,6 +626,40 @@ func setTomlKey(text, section, key, value, lineEnd string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
+// SetPushInterval 把网页实时推送（信号/波动记录）间隔写回 [server] push_interval，
+// 并同步内存里的 Cfg。只允许 1~3600 秒，避免设成 0/负数后页面再也收不到周期更新。
+func SetPushInterval(sec int) error {
+	if sec < 1 || sec > 3600 {
+		return fmt.Errorf("刷新频率需在 1~3600 秒之间")
+	}
+	if ConfigPath == "" {
+		return fmt.Errorf("配置路径为空，无法写回")
+	}
+	b, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("读配置失败: %w", err)
+	}
+	text := string(b)
+	lineEnd := "\n"
+	if strings.Contains(text, "\r\n") {
+		lineEnd = "\r\n"
+	}
+	text, err = setTomlKey(text, "server", "push_interval", fmt.Sprintf("%d", sec), lineEnd)
+	if err != nil {
+		return err
+	}
+	_ = os.WriteFile(ConfigPath+".bak", b, 0o644)
+	tmp := ConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		return fmt.Errorf("写临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmp, ConfigPath); err != nil {
+		return fmt.Errorf("替换配置文件失败: %w", err)
+	}
+	Cfg.Server.PushInterval = sec
+	return nil
+}
+
 // SetSMSMemory 把短信存储区（AT+CPMS 的 <mem1>）写回配置文件，并同步内存里的 Cfg。
 //
 // 只动 [sms] 段的 sms_memory 一个键：页面上切一次存储区，下次启动就不用再切了。

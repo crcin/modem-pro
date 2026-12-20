@@ -113,6 +113,7 @@ func RegisterRoutes(mgr *ModemManager, ui http.HandlerFunc) http.Handler {
 	// 波动记录（网络/信号变化时间线）+ 信号采样历史（曲线）
 	mux.HandleFunc("/api/changes", apiChanges(mgr))
 	mux.HandleFunc("/api/changes/clear", apiClearChanges(mgr))
+	mux.HandleFunc("/api/changes/refresh", apiChangesRefresh(mgr))
 	mux.HandleFunc("/api/signal/history", apiSignalHistory(mgr))
 
 	// 可写参数（APN / PDP 激活 / 选网方式）

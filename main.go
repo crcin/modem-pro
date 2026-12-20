@@ -93,10 +93,9 @@ func main() {
 	}
 
 	// WebSocket 周期推送：只服务已连接的客户端（没人连时不发 AT 指令）。
-	// push_interval <= 0 时关闭，仅保留事件推送。
-	if config.Cfg.Server.PushInterval > 0 {
-		go kernel.PushLoop(mgr, time.Duration(config.Cfg.Server.PushInterval)*time.Second)
-	}
+	// 始终启动循环：push_interval <= 0 时它只等待设置变更，页面上把刷新频率改成正数后
+	// 无需重启即可开始推送（见 UpdatePushInterval）。
+	go kernel.PushLoop(mgr, time.Duration(config.Cfg.Server.PushInterval)*time.Second)
 	// 上下行速度单独用更短的节拍（默认 1s）：计数器差分采样越规律读数越实时
 	if config.Cfg.Server.TrafficInterval > 0 {
 		go kernel.TrafficLoop(mgr, time.Duration(config.Cfg.Server.TrafficInterval)*time.Second)

@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"modemd/module/config"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -11,16 +12,63 @@ import (
 
 // ---- from: push_loop.go ----
 
-// pushLoop 周期性把状态推给已连接的客户端。
+// pushIntervalNs 是当前周期推送间隔（纳秒），由 UpdatePushInterval 在运行时改。
+// 0 表示关闭周期推送（仅保留事件推送，与 push_interval <= 0 的语义一致）。
+var (
+	pushIntervalNs atomic.Int64
+	pushIntervalCh = make(chan struct{}, 1)
+)
+
+// UpdatePushInterval 应用新的周期推送间隔（秒）：写内存不写配置文件（写文件由
+// config.SetPushInterval 负责），并叫醒 PushLoop 立刻按新间隔重排计时器。
+func UpdatePushInterval(sec int) {
+	if sec <= 0 {
+		pushIntervalNs.Store(0)
+	} else {
+		pushIntervalNs.Store(int64(sec) * int64(time.Second))
+	}
+	select {
+	case pushIntervalCh <- struct{}{}:
+	default:
+	}
+}
+
+// PushLoop 周期性把状态推给已连接的客户端。
 //
 // 关键点：**没有客户端在线时直接跳过**，完全不碰串口 ——
 // 也就是"有人在看才刷新"，不装 WS 客户端时后台依旧零 AT 流量。
+// 间隔可在运行时通过 UpdatePushInterval 调整（波动记录页面的刷新频率设置）。
 func PushLoop(mgr *ModemManager, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	pushIntervalNs.Store(int64(interval))
 	round := 0
-	for range ticker.C {
-		round = pushRound(mgr, round)
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		<-timer.C
+	}
+	var tick <-chan time.Time
+	arm := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		if d := time.Duration(pushIntervalNs.Load()); d > 0 {
+			timer.Reset(d)
+			tick = timer.C
+		} else {
+			tick = nil
+		}
+	}
+	arm()
+	for {
+		select {
+		case <-tick:
+			round = pushRound(mgr, round)
+			arm()
+		case <-pushIntervalCh:
+			arm()
+		}
 	}
 }
 

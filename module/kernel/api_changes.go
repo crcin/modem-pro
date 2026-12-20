@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"fmt"
+	"modemd/module/config"
 	"modemd/module/httpx"
 	"net/http"
 	"strconv"
@@ -42,13 +44,42 @@ func apiChanges(mgr *ModemManager) http.HandlerFunc {
 		}
 		entries := ChangeGlobal.Snapshot(modemID, limit)
 		httpx.WriteJSON(w, 0, map[string]any{
-			"modem_id": modemID,
-			"total":    ChangeGlobal.CountFor(modemID),
-			"limit":    limit,
-			"max":      GlobalMax,
-			"entries":  entries,
-			"current":  ChangeGlobal.Current(modemID),
+			"modem_id":         modemID,
+			"total":            ChangeGlobal.CountFor(modemID),
+			"limit":            limit,
+			"max":              GlobalMax,
+			"entries":          entries,
+			"current":          ChangeGlobal.Current(modemID),
+			"refresh_interval": config.Cfg.Server.PushInterval,
 		}, "ok")
+	}
+}
+
+// apiChangesRefresh POST /api/changes/refresh  {"seconds":5}
+//
+// 设置波动记录/信号推送的刷新频率（写入 [server] push_interval，并立即重排推送循环）。
+// 只影响周期推送的间隔，不额外发 AT：没有网页在线时推送循环仍然整轮跳过。
+func apiChangesRefresh(mgr *ModemManager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Seconds *int `json:"seconds"`
+		}
+		if err := httpx.DecodeBody(r, &req); err != nil {
+			httpx.WriteJSON(w, -1, nil, err.Error())
+			return
+		}
+		if req.Seconds == nil {
+			httpx.WriteJSON(w, -1, nil, "缺少 seconds（1~3600 的整数秒）")
+			return
+		}
+		sec := *req.Seconds
+		if err := config.SetPushInterval(sec); err != nil {
+			httpx.WriteJSON(w, -1, nil, err.Error())
+			return
+		}
+		UpdatePushInterval(sec)
+		httpx.WriteJSON(w, 0, map[string]any{"refresh_interval": sec},
+			fmt.Sprintf("波动记录刷新频率已设为 %d 秒（已写回配置）", sec))
 	}
 }
 
