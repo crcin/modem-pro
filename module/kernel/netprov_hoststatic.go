@@ -450,11 +450,16 @@ func HostStaticV6BringUpNeeded(wanV6On, hasGlobalV6 bool) bool {
 	return wanV6On && !hasGlobalV6
 }
 
-// HostStaticV6SysctlCommands 让内核收 RA。
+// HostStaticV6SysctlCommands 让内核收 RA（只取 SLAAC 前缀，不取 RA 默认路由）。
 //
 // **转发开着时 accept_ra 必须 = 2**：OpenWrt 路由器上
 // `net.ipv6.conf.all.forwarding=1`，此时 accept_ra=1 语义是"什么都不做"，
 // 这正是"参数看着都对、一个 RA 都收不到"的原因（实测白等 25 秒）。
+//
+// **accept_ra_defrtr 必须 = 0**：默认路由由 HostStaticV6RouteCommands /
+// HostStaticV6RouteLiveCommands 固定写成 fe80::1；内核再从 RA 加一条默认路由会失败，
+// dmesg 反复刷 `ICMPv6: RA: ndisc_router_discovery failed to add default route`
+// （2026-12-20 H29K 实测）。关掉只影响默认路由，RA 里的前缀信息照常装成 SLAAC 地址。
 func HostStaticV6SysctlCommands(dev string) [][]string {
 	dev = strings.TrimSpace(dev)
 	if dev == "" {
@@ -464,6 +469,7 @@ func HostStaticV6SysctlCommands(dev string) [][]string {
 		{"sysctl", "-w", "net.ipv6.conf." + dev + ".disable_ipv6=0"},
 		{"sysctl", "-w", "net.ipv6.conf." + dev + ".accept_ra=2"},
 		{"sysctl", "-w", "net.ipv6.conf." + dev + ".autoconf=1"},
+		{"sysctl", "-w", "net.ipv6.conf." + dev + ".accept_ra_defrtr=0"},
 	}
 }
 

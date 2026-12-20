@@ -275,6 +275,10 @@ func TestHostStaticV6(t *testing.T) {
 	if !strings.Contains(all, "net.ipv6.conf.eth1.autoconf=1") {
 		t.Errorf("少了 autoconf=1：\n%s", all)
 	}
+	// 默认路由由静态 route6 提供；RA 再装一遍会让内核刷 failed to add default route
+	if !strings.Contains(all, "net.ipv6.conf.eth1.accept_ra_defrtr=0") {
+		t.Errorf("少了 accept_ra_defrtr=0（避免内核从 RA 重复加默认路由）：\n%s", all)
+	}
 	// 空网卡名不发命令
 	if got := HostStaticV6SysctlCommands("  "); got != nil {
 		t.Errorf("空网卡名应当不发命令，got %v", got)
