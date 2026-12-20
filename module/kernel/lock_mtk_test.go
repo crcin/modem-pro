@@ -373,13 +373,17 @@ func TestMTKEMMCellLockCommands(t *testing.T) {
 
 // recEMMDoer 记录 FM350 锁小区的多步序列（CFUN=0 → EMMCHLCK → CFUN=1）。
 type recEMMDoer struct {
-	cmds       []string
-	lockErr    error
-	cfun0Error bool
+	cmds        []string
+	lockErr     error
+	cfun0Error  bool
+	cfun0Timout bool
 }
 
 func (d *recEMMDoer) SendAT(cmd string) ([]string, error) {
 	d.cmds = append(d.cmds, cmd)
+	if d.cfun0Timout && cmd == "AT+CFUN=0" {
+		return nil, errors.New("AT command timeout: AT+CFUN=0")
+	}
 	if d.cfun0Error && cmd == "AT+CFUN=0" {
 		return []string{"+CME ERROR: 100"}, nil
 	}
@@ -422,13 +426,23 @@ func TestMTKEMMApplyCellLockSequence(t *testing.T) {
 		t.Fatalf("失败后命令序列 = %v，want 末尾恢复 AT+CFUN=1", d2.cmds)
 	}
 
-	// CFUN=0 被拒：不下发锁定，也不留在离线态
+	// CFUN=0 被拒：仍继续下发锁定，且末尾必须恢复在线
 	d3 := &recEMMDoer{cfun0Error: true}
-	if err := f.ApplyCellLock(d3, req); err == nil {
-		t.Fatal("CFUN=0 被拒时应返回错误")
+	if err := f.ApplyCellLock(d3, req); err != nil {
+		t.Fatalf("CFUN=0 被拒不应阻断锁定: %v", err)
 	}
-	if len(d3.cmds) != 1 || d3.cmds[0] != "AT+CFUN=0" {
-		t.Fatalf("CFUN=0 被拒后命令序列 = %v，应停在 AT+CFUN=0", d3.cmds)
+	if len(d3.cmds) != 3 || d3.cmds[1] != "AT+EMMCHLCK=1,11,0,627264,521,3" || d3.cmds[2] != "AT+CFUN=1" {
+		t.Fatalf("CFUN=0 被拒后命令序列 = %v", d3.cmds)
+	}
+
+	// 真机现象：AT+CFUN=0 超时（模组停射频来不及回 OK），但离线已生效。
+	// 不能当失败返回，必须继续下发锁定并恢复在线。
+	d5 := &recEMMDoer{cfun0Timout: true}
+	if err := f.ApplyCellLock(d5, req); err != nil {
+		t.Fatalf("CFUN=0 超时不应判失败: %v", err)
+	}
+	if len(d5.cmds) != 3 || d5.cmds[1] != "AT+EMMCHLCK=1,11,0,627264,521,3" || d5.cmds[2] != "AT+CFUN=1" {
+		t.Fatalf("CFUN=0 超时后命令序列 = %v", d5.cmds)
 	}
 
 	// 旧 GT 方言：只发单条 GTCELLLOCK

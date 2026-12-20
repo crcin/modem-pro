@@ -290,12 +290,14 @@ func (f *FibocomMTKCommand) ApplyCellLock(at lock.LockATDoer, req lock.CellLockR
 	if f.CellLockStyle != FibocomCellLockEMM {
 		return at.SendLockCommand(cmd)
 	}
-	resp, err := at.SendAT("AT+CFUN=0")
-	if err != nil {
-		return fmt.Errorf("切换离线态失败（AT+CFUN=0）: %w", err)
-	}
-	if lock.RespHasError(resp) {
-		return fmt.Errorf("切换离线态被拒（AT+CFUN=0）: %s", strings.Join(resp, " | "))
+	// 离线态切换做 best-effort（同 fm350luci 的 offline_apply）：
+	//   - FM350 收到 AT+CFUN=0 会立刻停射频，常常来不及回 OK（默认 3s 超时报错），
+	//     但离线态实际已经生效；把它当失败会误报错，还漏发 CFUN=1 把模组留在离线态；
+	//   - 个别固件重复 CFUN=0 也会回 ERROR。
+	// 是否锁定以下发 EMMCHLCK 的结果为准；无论成功失败，结束都恢复 CFUN=1。
+	if resp, err := at.SendAT("AT+CFUN=0"); err != nil || lock.RespHasError(resp) {
+		lock.Logger().Info("fibocom emm cell lock: CFUN=0 not confirmed, continue",
+			zap.Int("modem", at.ModemID()), zap.Strings("response", resp), zap.Error(err))
 	}
 	defer func() {
 		resp, err := at.SendAT("AT+CFUN=1")
