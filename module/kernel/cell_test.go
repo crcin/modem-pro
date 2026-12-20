@@ -1455,7 +1455,7 @@ func TestParseGTCCINFOFM350Serving(t *testing.T) {
 	if c.State != "" {
 		t.Errorf("State = %q, want 空（`9` 是接入技术编号不是连接状态）", c.State)
 	}
-	// 信号：SS-RSRP = 索引-157、SS-RSRQ = 索引*0.5-43.5、SS-SINR 直接用（负数即 dB）
+	// 信号：SS-RSRP = 索引-157、SS-RSRQ = 索引*0.5-43.5、SS-SINR 直接取 dB（正负都是）
 	if c.RSRP != -97 || c.RSSI != -97 {
 		t.Errorf("RSRP/RxLev = %d/%d, want -97/-97", c.RSRP, c.RSSI)
 	}
@@ -1464,6 +1464,43 @@ func TestParseGTCCINFOFM350Serving(t *testing.T) {
 	}
 	if c.SINR != -14 {
 		t.Errorf("SINR = %d, want -14（该固件直接给 dB，不是 0~127 的索引）", c.SINR)
+	}
+}
+
+// 实机应答（2026-12-20，中国电信 460/11）里服务小区 SINR 为正的 12 dB：
+// 按索引换算会错成 12*0.5-23.5 = -18 dB，实际应为 +12 dB。
+// 同批邻区里 126 是未测量占位（不是 -31 dBm），636 越界，70 → -87 dBm。
+func TestParseGTCCINFOFM350PositiveSINRAndNeighbourBounds(t *testing.T) {
+	serving, neighbours := cellpkg.ParseGTCCINFO([]string{
+		"+GTCCINFO:",
+		"1,9,460,11,760104,760407114,633984,100,,,12,79,79,64",
+		"2,9,460,11,FFFFFFF,00FFFFFFF,633984,675,,126,126,64",
+		"2,9,,,FFFFFFF,00FFFFFFF,428910,206,,636,636,63",
+		"2,9,,,FFFFFFF,00FFFFFFF,627264,100,,70,70,64",
+		"OK",
+	})
+	if len(serving) != 1 || len(neighbours) != 3 {
+		t.Fatalf("serving=%d neighbours=%d, want 1/3", len(serving), len(neighbours))
+	}
+	c := serving[0]
+	if c.SINR != 12 {
+		t.Errorf("SINR = %d, want +12（FM350 直接给 dB，不能按索引折算）", c.SINR)
+	}
+	if c.RSRP != -78 || c.RSSI != -78 || c.RSRQ != -12 {
+		t.Errorf("服务小区信号 = %d/%d/%d, want -78/-78/-12", c.RSRP, c.RSSI, c.RSRQ)
+	}
+
+	// 邻区 126：模组占位哨兵，RxLev/RSRP 应留空，不能变成 -31 dBm
+	if n := neighbours[0]; n.RSRP != 0 || n.RSSI != 0 || n.RSRQ != -12 || n.SINR != 0 {
+		t.Errorf("邻区 126 应留空 RSRP/RxLev/SINR: %d/%d/%d/%d", n.RSRP, n.RSSI, n.RSRQ, n.SINR)
+	}
+	// 邻区 636：超出 0~126 合法索引，应留空
+	if n := neighbours[1]; n.RSRP != 0 || n.RSSI != 0 || n.RSRQ != -12 {
+		t.Errorf("邻区 636 应留空 RSRP/RxLev: %d/%d/%d", n.RSRP, n.RSSI, n.RSRQ)
+	}
+	// 邻区 70：正常索引 → 70-157 = -87 dBm
+	if n := neighbours[2]; n.RSRP != -87 || n.RSSI != -87 || n.RSRQ != -12 {
+		t.Errorf("邻区 70 信号 = %d/%d/%d, want -87/-87/-12", n.RSRP, n.RSSI, n.RSRQ)
 	}
 }
 
@@ -1487,7 +1524,7 @@ func TestParseGTCCINFOFM350Neighbour(t *testing.T) {
 	if n.EARFCN != 176190 || n.PCID != 173 {
 		t.Errorf("邻区 ARFCN/PCI = %d/%d, want 176190/173（十进制）", n.EARFCN, n.PCID)
 	}
-	// RSRP 48-157 = -109；RSRQ 20*0.5-43.5 = -33.5 → 四舍五入 -34；SINR 直接取 -9 dB
+	// RSRP 48-157 = -109；RSRQ 20*0.5-43.5 = -33.5 → 四舍五入 -34；SINR 直接取 dB
 	if n.RSRP != -109 || n.RSRQ != -34 || n.SINR != -9 {
 		t.Errorf("邻区信号 = %d/%d/%d, want -109/-34/-9", n.RSRP, n.RSRQ, n.SINR)
 	}

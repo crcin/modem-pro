@@ -1420,13 +1420,17 @@ type gtccStyle struct {
 	//   `<…,narfcn,pci,ss_sinr,rxlev,ss_rsrp,ss_rsrq>`；而 FM650 的邻区行这一格是
 	//   <bandwidth>（实测为空），当 SINR 读会把带宽当成信噪比。
 	sinrInNeighbour bool
+	// sinrRawDB SS-SINR 直接是 dB 原值，不是 0~127 的索引：
+	//   FM350 实机服务小区回 `12`（同一时刻 AT+CESQ 的 ss_sinr 索引 73 折算约 13~13.5 dB），
+	//   按索引算会错成 -17.5 dB；带标签的 FM650/FM160 仍按索引换算。
+	sinrRawDB bool
 }
 
 var (
 	// 标签式：FM650-CN / FM160-EAU（十六进制、邻区行有 bandwidth 无 SINR）
 	gtccStyleLabelled = gtccStyle{}
-	// 无标签式：FM350-GL（十进制、邻区行有 SINR 无 bandwidth）
-	gtccStyleLabelLess = gtccStyle{decNums: true, bandInServing: true, sinrInNeighbour: true}
+	// 无标签式：FM350-GL（十进制、邻区行有 SINR 无 bandwidth、SINR 为 dB 原值）
+	gtccStyleLabelLess = gtccStyle{decNums: true, bandInServing: true, sinrInNeighbour: true, sinrRawDB: true}
 )
 
 // ParseGTCCINFRow 解析 GTCCINFO 的一条**数据行**（不含标签行）。
@@ -1527,28 +1531,41 @@ func parseGTCCINFRowAs(tech iface.CellTech, serving bool, row string, style gtcc
 		n := len(f)
 		rsrqIdx, rsrpIdx, rxlevIdx := gtccDec(f[n-1]), gtccDec(f[n-2]), gtccDec(f[n-3])
 		if tech == iface.CellTechNR {
+			// FM350 邻区行在未测量时把 RxLev/RSRP 都填 126（手册 126 是最高档
+			// "≥ -31 dBm"，但实机它是占位哨兵，不能折算成 -31 dBm）。
+			if !serving && style.sinrRawDB {
+				if rsrpIdx == 126 {
+					rsrpIdx = 0
+				}
+				if rxlevIdx == 126 {
+					rxlevIdx = 0
+				}
+			}
 			// 索引 0 = 模组未上报（3GPP：RSRP 索引 0 表示 "小于 -156dBm"）
-			if rsrpIdx > 0 {
+			if rsrpIdx > 0 && rsrpIdx <= 126 {
 				ci.RSRP = rsrpIdx - 157
 			}
-			if rsrqIdx > 0 {
+			if rsrqIdx > 0 && rsrqIdx <= 126 {
 				ci.RSRQ = gtccRound((float64(rsrqIdx)+1)*0.5 - 44)
 			}
-			if rxlevIdx > 0 {
+			if rxlevIdx > 0 && rxlevIdx <= 126 {
 				ci.RSSI = rxlevIdx - 157 // RxLev 借 RSSI 字段展示（NR 的 RSRP/RxLev 同基准）
 			}
 			// SS-SINR 固定在 RxLev 前一格（服务小区行第 11 格）。
-			// 手册（§11.1.15 与 §11.1.2 同一张表）说它是 0~127 的**索引**，
-			// dB = 索引*0.5-23.5；但实测 FM350-GL 直接给 dB（回 -14/-13，与同一时刻
-			// AT+CESQ 的 ss_sinr 索引 21（= -13 dB）吻合，而索引不可能为负），
-			// 所以按"负值就是已经换算好的 dB"处理 —— 两种固件都能对上。
+			// FM350 无标签行直接给 dB 原值（实测 12/14 与 AT+CESQ 索引换算吻合）；
+			// 带标签的 FM650/FM160 给 0~127 索引，按 索引*0.5-23.5 换算。
 			// 邻区行（12 格）里这一格只有无标签式固件（FM350）才有 SINR。
 			if n >= 14 || (style.sinrInNeighbour && n >= 12) {
-				switch sv := gtccDec(f[n-4]); {
-				case sv > 0:
-					ci.SINR = gtccRound(float64(sv)*0.5 - 23.5)
-				case sv < 0:
+				sv := gtccDec(f[n-4])
+				if style.sinrRawDB {
 					ci.SINR = sv
+				} else {
+					switch {
+					case sv > 0:
+						ci.SINR = gtccRound(float64(sv)*0.5 - 23.5)
+					case sv < 0:
+						ci.SINR = sv
+					}
 				}
 			}
 		} else {
