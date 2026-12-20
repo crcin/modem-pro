@@ -336,17 +336,25 @@ func QnwLocker(d iface.DeviceInfo) NetLocker { return ApplyCellProfile(&QuectelC
 // 跨包只能看到导出方法。参数类型孪别名后不变。
 type CellProfileSetter interface{ SetCellProfile(qnwCellLockProfile) }
 
-// ApplyCellProfile 给需要“按平台选锁小区写法”的 Locker 补上平台档。
+// fibocomCellStyleSetter 广和通 GT 方言按型号选锁小区指令档（FM350 → AT+EMMCHLCK）。
+type fibocomCellStyleSetter interface {
+	SetCellLockStyle(fibocom.FibocomCellLockStyle)
+}
+
+// ApplyCellProfile 给需要“按平台/型号选锁小区写法”的 Locker 补上档位。
 //
 // 为什么必须补：锁网候选表是一批**无参构造器**（LockCandidatesByName 里是
 // func() lockCandidate），造的时候拿不到型号 ⇒ 只能拿到零值（高通）——
-// 展锐/旧款 4G 就会发错指令。
+// 展锐/旧款 4G 和 FM350 就会发错指令。
 func ApplyCellProfile(l NetLocker, d iface.DeviceInfo) NetLocker {
 	if l == nil {
 		return l
 	}
 	if s, ok := l.(CellProfileSetter); ok {
 		s.SetCellProfile(qnwCellLockProfileForModel(d.Key()))
+	}
+	if s, ok := l.(fibocomCellStyleSetter); ok {
+		s.SetCellLockStyle(fibocom.FibocomCellLockStyleForModel(d.Key()))
 	}
 	return l
 }

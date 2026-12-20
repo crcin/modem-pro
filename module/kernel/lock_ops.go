@@ -457,11 +457,17 @@ func (mod *Modem) LockCell(req CellLockRequest, persist bool) (*bandspkg.LockSta
 	if cmd == "" {
 		return nil, fmt.Errorf("该机型不支持这种锁定方式（%s / lock_type=%d）", req.Tech, req.LockType)
 	}
-	if err := mod.sendLockCommand(cmd); err != nil {
+	var applyErr error
+	if setter, ok := l.(CellLockSetter); ok {
+		applyErr = setter.ApplyCellLock(mod, req)
+	} else {
+		applyErr = mod.sendLockCommand(cmd)
+	}
+	if applyErr != nil {
 		if req.Tech == CellTechNR {
-			return nil, fmt.Errorf("%w（部分固件在 SA 组网下不支持 NR 锁小区，可改用锁频段或锁组网模式）", err)
+			return nil, fmt.Errorf("%w（部分固件在 SA 组网下不支持 NR 锁小区，可改用锁频段或锁组网模式）", applyErr)
 		}
-		return nil, err
+		return nil, applyErr
 	}
 	if persist {
 		// 附加的持久化指令：厂商没声明时沿用移远的 AT+QNWLOCK="save_ctrl",1,1
@@ -503,18 +509,26 @@ func (mod *Modem) UnlockAll() (*bandspkg.LockStatus, error) {
 			}
 		}
 	}
-	cmds := []string{
-		l.CommandLockCell(CellLockRequest{Tech: CellTechLTE, LockType: CellLockNone}),
-		l.CommandLockCell(CellLockRequest{Tech: CellTechNR, LockType: CellLockNone}),
-	}
-	for _, cmd := range cmds {
-		if cmd == "" {
-			continue // 该机型没有对应指令（如 MTK 无锁小区），别发空指令
+	seen := make(map[string]bool, 2)
+	for _, req := range []CellLockRequest{
+		{Tech: CellTechLTE, LockType: CellLockNone},
+		{Tech: CellTechNR, LockType: CellLockNone},
+	} {
+		cmd := l.CommandLockCell(req)
+		if cmd == "" || seen[cmd] {
+			continue // 该机型没有对应指令，或两种制式共用同一条解锁指令
 		}
-		if err := mod.sendLockCommand(cmd); err != nil {
-			logger.Warn("unlock failed", zap.Int("modem", mod.ID), zap.String("command", cmd), zap.Error(err))
+		seen[cmd] = true
+		var applyErr error
+		if setter, ok := l.(CellLockSetter); ok {
+			applyErr = setter.ApplyCellLock(mod, req)
+		} else {
+			applyErr = mod.sendLockCommand(cmd)
+		}
+		if applyErr != nil {
+			logger.Warn("unlock failed", zap.Int("modem", mod.ID), zap.String("command", cmd), zap.Error(applyErr))
 			if firstErr == nil {
-				firstErr = err
+				firstErr = applyErr
 			}
 		}
 	}

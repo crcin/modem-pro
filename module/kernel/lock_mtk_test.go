@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"testing"
 
 	"modemd/module/common"
@@ -226,6 +227,12 @@ func TestLockerForFibocom(t *testing.T) {
 	if got := l.CommandQueryBandLock(CellTechNR); got != "AT+GTACT?" {
 		t.Errorf("FM350 频段查询 = %q, want AT+GTACT?", got)
 	}
+	if got := l.CommandQueryCellLock(CellTechNR); got != "AT+EMMCHLCK?" {
+		t.Errorf("FM350 锁小区查询 = %q, want AT+EMMCHLCK?", got)
+	}
+	if got := l.CommandLockCell(CellLockRequest{Tech: CellTechNR, ARFCN: 627264, PCID: 521, LockType: CellLockARFCNPCI}); got != "AT+EMMCHLCK=1,11,0,627264,521,3" {
+		t.Errorf("FM350 锁 NR 指令 = %q", got)
+	}
 
 	qcMod := &Modem{ID: 0, Vendor: VendorFibocom, Model: "FM160-EAU", ModelName: "FM160-EAU", cmdImpl: &fibocom.FibocomCommand{}}
 	lq := qcMod.lockerFor()
@@ -287,5 +294,150 @@ func TestMTKCellLockCommands(t *testing.T) {
 	// 未锁定
 	if cl3, _ := f.ParseCellLockState(CellTechNR, []string{"+GTCELLLOCK: 0"}); cl3.Locked {
 		t.Errorf("status=0 不该判为已锁：%+v", cl3)
+	}
+}
+
+// TestMTKCellLockStyleForModel 锁小区档位按型号分：FM350（MTK）→ EMMCHLCK，
+// FM650（展锐）等其它 GT 方言仍走 GTCELLLOCK。
+func TestMTKCellLockStyleForModel(t *testing.T) {
+	cases := []struct {
+		model string
+		want  fibocom.FibocomCellLockStyle
+	}{
+		{"FM350-GL", fibocom.FibocomCellLockEMM},
+		{"Fibocom FM350-GL", fibocom.FibocomCellLockEMM},
+		{"FM350R", fibocom.FibocomCellLockEMM},
+		{"FM650-CN", fibocom.FibocomCellLockGT},
+		{"FM160-CN", fibocom.FibocomCellLockGT},
+		{"", fibocom.FibocomCellLockGT},
+	}
+	for _, c := range cases {
+		if got := fibocom.FibocomCellLockStyleForModel(c.model); got != c.want {
+			t.Errorf("FibocomCellLockStyleForModel(%q) = %d, want %d", c.model, got, c.want)
+		}
+	}
+}
+
+// TestMTKEMMCellLockCommands FM350 固件（81600…）的 AT+EMMCHLCK 指令与状态解析。
+//
+//	AT+EMMCHLCK=1,<act>,0,<arfcn>[,<pci>,3]   act：7=LTE、11=NR；解锁 AT+EMMCHLCK=0
+//	+EMMCHLCK: <on>,<act>,<gsm1900>,<arfcn>,<pci>[,<mode>]
+func TestMTKEMMCellLockCommands(t *testing.T) {
+	f := &fibocom.FibocomMTKCommand{}
+	f.SetCellLockStyle(fibocom.FibocomCellLockEMM)
+
+	if got := f.CommandQueryCellLock(CellTechNR); got != "AT+EMMCHLCK?" {
+		t.Errorf("锁小区查询 = %q, want AT+EMMCHLCK?", got)
+	}
+	if got := f.CommandCellLockCaps(); got != "AT+EMMCHLCK=?" {
+		t.Errorf("锁小区能力探测 = %q, want AT+EMMCHLCK=?", got)
+	}
+	cases := []struct {
+		name string
+		req  CellLockRequest
+		want string
+	}{
+		{"解锁", CellLockRequest{Tech: CellTechNR, LockType: CellLockNone}, "AT+EMMCHLCK=0"},
+		{"NR 仅频点", CellLockRequest{Tech: CellTechNR, ARFCN: 627264, LockType: CellLockARFCN}, "AT+EMMCHLCK=1,11,0,627264"},
+		{"LTE 仅频点", CellLockRequest{Tech: CellTechLTE, ARFCN: 2452, LockType: CellLockARFCN}, "AT+EMMCHLCK=1,7,0,2452"},
+		{"NR 频点+PCI", CellLockRequest{Tech: CellTechNR, ARFCN: 627264, PCID: 521, LockType: CellLockARFCNPCI}, "AT+EMMCHLCK=1,11,0,627264,521,3"},
+		{"LTE 频点+PCI", CellLockRequest{Tech: CellTechLTE, ARFCN: 2452, PCID: 155, LockType: CellLockARFCNPCI}, "AT+EMMCHLCK=1,7,0,2452,155,3"},
+	}
+	for _, c := range cases {
+		if got := f.CommandLockCell(c.req); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	cl, ok := f.ParseCellLockState(CellTechNR, []string{"AT+EMMCHLCK?", "+EMMCHLCK: 1,11,0,627264,521,3", "OK"})
+	if !ok || !cl.Locked || cl.ARFCN != 627264 || cl.PCID != 521 || cl.LockType != CellLockARFCNPCI {
+		t.Fatalf("NR 解析 = %+v ok=%v", cl, ok)
+	}
+	if lte, _ := f.ParseCellLockState(CellTechLTE, []string{"+EMMCHLCK: 1,11,0,627264,521,3"}); lte.Locked {
+		t.Errorf("act=11 是 NR，LTE 不该判为已锁：%+v", lte)
+	}
+	if lte, _ := f.ParseCellLockState(CellTechLTE, []string{"+EMMCHLCK: 1,7,0,2452,155,3"}); !lte.Locked || lte.LockType != CellLockARFCNPCI || lte.PCID != 155 {
+		t.Errorf("LTE 频点+PCI 解析 = %+v", lte)
+	}
+	// 无 PCI 时模组回 65535（或省略参数）
+	if cl2, _ := f.ParseCellLockState(CellTechNR, []string{"+EMMCHLCK: 1,11,0,627264,65535,3"}); !cl2.Locked || cl2.LockType != CellLockARFCN || cl2.ARFCN != 627264 || cl2.PCID != 0 {
+		t.Errorf("NR 仅频点解析 = %+v", cl2)
+	}
+	if cl3, _ := f.ParseCellLockState(CellTechLTE, []string{"+EMMCHLCK: 1,7,0,2452"}); !cl3.Locked || cl3.LockType != CellLockARFCN {
+		t.Errorf("LTE 仅频点(省略 PCI) 解析 = %+v", cl3)
+	}
+	if cl4, _ := f.ParseCellLockState(CellTechNR, []string{"+EMMCHLCK: 0"}); cl4.Locked {
+		t.Errorf("on=0 不该判为已锁：%+v", cl4)
+	}
+}
+
+// recEMMDoer 记录 FM350 锁小区的多步序列（CFUN=0 → EMMCHLCK → CFUN=1）。
+type recEMMDoer struct {
+	cmds       []string
+	lockErr    error
+	cfun0Error bool
+}
+
+func (d *recEMMDoer) SendAT(cmd string) ([]string, error) {
+	d.cmds = append(d.cmds, cmd)
+	if d.cfun0Error && cmd == "AT+CFUN=0" {
+		return []string{"+CME ERROR: 100"}, nil
+	}
+	return []string{"OK"}, nil
+}
+func (d *recEMMDoer) SendLockCommand(cmd string) error {
+	d.cmds = append(d.cmds, cmd)
+	return d.lockErr
+}
+func (d *recEMMDoer) ModemID() int       { return 0 }
+func (d *recEMMDoer) ModemModel() string { return "FM350-GL" }
+
+// TestMTKEMMApplyCellLockSequence FM350 下发锁/解小区必须离线执行，且失败也要恢复在线；
+// 旧 GT 方言保持单条指令，不额外切 CFUN。
+func TestMTKEMMApplyCellLockSequence(t *testing.T) {
+	f := &fibocom.FibocomMTKCommand{}
+	f.SetCellLockStyle(fibocom.FibocomCellLockEMM)
+	req := CellLockRequest{Tech: CellTechNR, ARFCN: 627264, PCID: 521, LockType: CellLockARFCNPCI}
+
+	d := &recEMMDoer{}
+	if err := f.ApplyCellLock(d, req); err != nil {
+		t.Fatalf("锁定失败: %v", err)
+	}
+	want := []string{"AT+CFUN=0", "AT+EMMCHLCK=1,11,0,627264,521,3", "AT+CFUN=1"}
+	if len(d.cmds) != len(want) {
+		t.Fatalf("命令序列 = %v, want %v", d.cmds, want)
+	}
+	for i := range want {
+		if d.cmds[i] != want[i] {
+			t.Fatalf("命令序列 = %v, want %v", d.cmds, want)
+		}
+	}
+
+	// 锁定被拒：仍必须发 CFUN=1 恢复在线
+	d2 := &recEMMDoer{lockErr: errors.New("modem rejected")}
+	if err := f.ApplyCellLock(d2, req); err == nil {
+		t.Fatal("锁定被拒时应返回错误")
+	}
+	if len(d2.cmds) != 3 || d2.cmds[2] != "AT+CFUN=1" {
+		t.Fatalf("失败后命令序列 = %v，want 末尾恢复 AT+CFUN=1", d2.cmds)
+	}
+
+	// CFUN=0 被拒：不下发锁定，也不留在离线态
+	d3 := &recEMMDoer{cfun0Error: true}
+	if err := f.ApplyCellLock(d3, req); err == nil {
+		t.Fatal("CFUN=0 被拒时应返回错误")
+	}
+	if len(d3.cmds) != 1 || d3.cmds[0] != "AT+CFUN=0" {
+		t.Fatalf("CFUN=0 被拒后命令序列 = %v，应停在 AT+CFUN=0", d3.cmds)
+	}
+
+	// 旧 GT 方言：只发单条 GTCELLLOCK
+	g := &fibocom.FibocomMTKCommand{}
+	d4 := &recEMMDoer{}
+	if err := g.ApplyCellLock(d4, CellLockRequest{Tech: CellTechNR, LockType: CellLockNone}); err != nil {
+		t.Fatalf("GT 解锁失败: %v", err)
+	}
+	if len(d4.cmds) != 1 || d4.cmds[0] != "AT+GTCELLLOCK=0" {
+		t.Fatalf("GT 解锁命令序列 = %v，应为单条 AT+GTCELLLOCK=0", d4.cmds)
 	}
 }

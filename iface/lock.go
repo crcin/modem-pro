@@ -143,3 +143,11 @@ type BandLockSetter interface {
 	// UnlockBandAt 解除该技术域的频段锁定
 	UnlockBandAt(at LockATDoer, tech CellTech) error
 }
+
+// CellLockSetter 可选能力：锁/解小区需要多步序列（单条指令不够）的机型。
+//
+// 典型是广和通 FM350：锁小区指令 AT+EMMCHLCK 要求模组处于离线态，
+// 需要 CFUN=0 → 下发 → CFUN=1；失败时也必须恢复在线。
+type CellLockSetter interface {
+	ApplyCellLock(at LockATDoer, req CellLockRequest) error
+}

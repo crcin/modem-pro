@@ -121,7 +121,7 @@ var lockFamilyLabels = map[string]string{
 	"qnw":      "高通 QNW（AT+QNWPREFCFG / AT+QNWLOCK）",
 	"qcfgband": "移远旧款 4G：AT+QCFG=\"band\"（LTE 位图）",
 	"cnbp":     "芯讯通旧款 4G：AT+CNBP（LTE 位图）",
-	"mtk":      "联发科 + 展锐 GT（AT+GTACT / AT+GTCELLLOCK）",
+	"mtk":      "联发科 + 展锐 GT（AT+GTACT；FM350 锁小区 AT+EMMCHLCK，其它 GT 方言 AT+GTCELLLOCK）",
 	"simcom":   "芯讯通（AT+CSYSSEL / AT+CCELLCFG）",
 	"balong":   "海思巴龙（AT^LTEFREQLOCK / AT^NRFREQLOCK）",
 	"gosuncn":  "高新兴（AT+ZBAND / AT+ZLOCKCELL）",

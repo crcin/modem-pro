@@ -21,7 +21,9 @@ import (
 // 与高通那套（AT+QNWPREFCFG / AT+QNWLOCK，移远与广和通高通平台用）**完全不同**：
 //   - 一条 AT+GTACT 同时带 <rat>（驻留制式）、<PreferredAct1/2> 与频段列表；
 //   - 频段号是私有编码：UMTS 1~100、LTE = 100+band（B1=101…B71=171）、NR = "50"+band（n1=501…n78=5078）；
-//   - 锁小区用 **AT+GTCELLLOCK**（手册 V2.2 未收录，但真机固件有；参数格式依据 QModem `cmds/fibocom.sh`）。
+//   - 锁小区：FM350 系列（固件 81600…）用 **AT+EMMCHLCK**（AT+GTCELLLOCK 会回
+//     +CME ERROR: 100）；FM650 等其它 GT 方言仍沿用 AT+GTCELLLOCK（QModem `cmds/fibocom.sh`）。
+//     指令档位由型号在运行期补上（见 FibocomCellLockStyleForModel / ApplyCellProfile）。
 //
 // ⚠️ 因为 AT+GTACT 里含 <rat>，下发**必须"先回读再整串改写"**：只替换目标制式的频段号，
 // <rat>/<PreferredAct> 与另一制式的频段原样带回去（同 MT5700 AT^SYSCFGEX 的保守做法），
@@ -36,6 +38,35 @@ import (
 // 最终由运行期探测决定是否启用（见 lock.go 的 lockCandidates / lockerFor）。
 type FibocomMTKCommand struct {
 	FibocomCommand
+	CellLockStyle FibocomCellLockStyle
+}
+
+// FibocomCellLockStyle 广和通 GT 方言下的锁小区指令档位。
+//
+// 同为 AT+GTACT 方言，锁小区指令按型号分两套：
+//   - FM350 系列（MTK，固件 81600…）：只认 AT+EMMCHLCK，发 AT+GTCELLLOCK 会回 +CME ERROR: 100；
+//   - FM650-CN 等其它 GT 方言：仍沿用 AT+GTCELLLOCK（QModem vendor/fibocom.sh 的写法）。
+type FibocomCellLockStyle int
+
+const (
+	FibocomCellLockGT  FibocomCellLockStyle = iota // AT+GTCELLLOCK（默认，非 FM350）
+	FibocomCellLockEMM                             // AT+EMMCHLCK（FM350）
+)
+
+// SetCellLockStyle 由 variant.ApplyCellProfile 在构造后按型号补档位。
+func (f *FibocomMTKCommand) SetCellLockStyle(s FibocomCellLockStyle) { f.CellLockStyle = s }
+
+// FibocomCellLockStyleForModel 按型号/平台选锁小区指令档（FM350 系列走 EMMCHLCK）。
+func FibocomCellLockStyleForModel(model string) FibocomCellLockStyle {
+	model = strings.TrimSpace(model)
+	if e, ok := lock.CatalogEntryForModel(model); ok &&
+		strings.ToLower(strings.TrimSpace(e.Platform)) == "mediatek" {
+		return FibocomCellLockEMM
+	}
+	if lock.PlatformForModel(model) == lock.PlatformMediaTek {
+		return FibocomCellLockEMM
+	}
+	return FibocomCellLockGT
 }
 
 // NSABandKey 覆盖成空串：嵌入的 FibocomCommand 是**高通**平台（有独立的 nsa_nr5g_band），
@@ -50,9 +81,16 @@ const (
 	mtkLockCaps  = "AT+GTACT=?"
 
 	// 锁小区（依据 QModem `cmds/fibocom.sh` 的 cmd_gtcelllock_query/set：
-	// 手册 V2.2 没写，但真机固件有这条指令）
+	// 手册 V2.2 没写，但真机固件有这条指令；FM350 固件改走 EMMCHLCK，见 setter）
 	mtkCellLockQuery = "AT+GTCELLLOCK?"
 	mtkCellLockCaps  = "AT+GTCELLLOCK=?"
+
+	// FM350 实机固件（81600.0000.00.29.24.02）实际支持的锁小区指令：
+	//   AT+EMMCHLCK=<on>,<act>,<gsm1900>,<arfcn>[,<pci>[,<mode>]]
+	//   AT+EMMCHLCK? / AT+EMMCHLCK=? / 解锁 AT+EMMCHLCK=0
+	// act：7=LTE、11=NR；gsm1900 固定 0；mode=3（idle+connected）；无 PCI 时省略后两格。
+	mtkEmmCellLockQuery = "AT+EMMCHLCK?"
+	mtkEmmCellLockCaps  = "AT+EMMCHLCK=?"
 )
 
 // ---------- 频段号私有编码 ----------
@@ -175,18 +213,39 @@ func (f *FibocomMTKCommand) CommandQueryBandCapability(lock.CellTech) string { r
 // CommandQueryPolicyBand 无 policy 频段概念（解锁靠 AT+GTACT，不靠写回）。
 func (f *FibocomMTKCommand) CommandQueryPolicyBand() string { return "" }
 
-// CommandQueryCellLock 锁小区查询：AT+GTCELLLOCK?（LTE/NR 共用一条，按应答里的 cell_type 区分）
-func (f *FibocomMTKCommand) CommandQueryCellLock(lock.CellTech) string { return mtkCellLockQuery }
+// CommandQueryCellLock 锁小区查询：FM350 用 AT+EMMCHLCK?；其它 GT 方言用 AT+GTCELLLOCK?
+func (f *FibocomMTKCommand) CommandQueryCellLock(lock.CellTech) string {
+	if f.CellLockStyle == FibocomCellLockEMM {
+		return mtkEmmCellLockQuery
+	}
+	return mtkCellLockQuery
+}
 
-// CommandLockCell 锁小区下发。格式（QModem `vendor/fibocom.sh` 实机验证）：
+// CommandLockCell 锁小区下发。
+//
+// FM350（EMMCHLCK）格式：
+//
+//	AT+EMMCHLCK=1,<act>,0,<arfcn>[,<pci>,3]     act：7=LTE / 11=NR；解锁 AT+EMMCHLCK=0
+//
+// 旧 GT 方言（非 FM350）格式：
 //
 //	AT+GTCELLLOCK=<lockcell_status>,<cell_type>,<lock_type>,<arfcn>[,<pci>[,<scs>,<nr_band>]]
 //	  lockcell_status：1=锁、0=解锁
 //	  cell_type      ：1=NR、0=LTE
 //	  lock_type      ：1=仅锁频点、0=锁频点+PCI
-//
-// 例：NR 频点+PCI `AT+GTCELLLOCK=1,1,0,627264,521,1,78`；LTE 仅频点 `AT+GTCELLLOCK=1,0,1,2452`；解锁 `AT+GTCELLLOCK=0`。
 func (f *FibocomMTKCommand) CommandLockCell(req lock.CellLockRequest) string {
+	if f.CellLockStyle == FibocomCellLockEMM {
+		switch req.LockType {
+		case lock.CellLockNone:
+			return "AT+EMMCHLCK=0"
+		case lock.CellLockARFCN:
+			return fmt.Sprintf("AT+EMMCHLCK=1,%d,0,%d", emmCellAct(req.Tech), req.ARFCN)
+		case lock.CellLockARFCNPCI:
+			return fmt.Sprintf("AT+EMMCHLCK=1,%d,0,%d,%d,3",
+				emmCellAct(req.Tech), req.ARFCN, req.PCID)
+		}
+		return ""
+	}
 	cellType := 0 // 0=LTE
 	if req.Tech == lock.CellTechNR {
 		cellType = 1
@@ -205,7 +264,49 @@ func (f *FibocomMTKCommand) CommandLockCell(req lock.CellLockRequest) string {
 	}
 }
 
-func (f *FibocomMTKCommand) CommandCellLockCaps() string { return mtkCellLockCaps }
+// emmCellAct AT+EMMCHLCK 的 <act> 编码（MTK 口径：0=GSM、2=UMTS、7=LTE、11=NR）。
+func emmCellAct(tech lock.CellTech) int {
+	if tech == lock.CellTechNR {
+		return 11
+	}
+	return 7
+}
+
+func (f *FibocomMTKCommand) CommandCellLockCaps() string {
+	if f.CellLockStyle == FibocomCellLockEMM {
+		return mtkEmmCellLockCaps
+	}
+	return mtkCellLockCaps
+}
+
+// ApplyCellLock 实现锁小区下发（iface.CellLockSetter）。
+// FM350 的 AT+EMMCHLCK 需要离线态：CFUN=0 → 锁定/解锁 → CFUN=1，
+// 且锁定失败时也必须恢复在线，避免模组停在离线态无法上网。
+func (f *FibocomMTKCommand) ApplyCellLock(at lock.LockATDoer, req lock.CellLockRequest) error {
+	cmd := f.CommandLockCell(req)
+	if cmd == "" {
+		return fmt.Errorf("unsupported cell lock request")
+	}
+	if f.CellLockStyle != FibocomCellLockEMM {
+		return at.SendLockCommand(cmd)
+	}
+	resp, err := at.SendAT("AT+CFUN=0")
+	if err != nil {
+		return fmt.Errorf("切换离线态失败（AT+CFUN=0）: %w", err)
+	}
+	if lock.RespHasError(resp) {
+		return fmt.Errorf("切换离线态被拒（AT+CFUN=0）: %s", strings.Join(resp, " | "))
+	}
+	defer func() {
+		resp, err := at.SendAT("AT+CFUN=1")
+		if err != nil || lock.RespHasError(resp) {
+			lock.Logger().Warn("fibocom emm cell lock: restore CFUN=1 failed",
+				zap.Int("modem", at.ModemID()), zap.String("command", cmd),
+				zap.Strings("response", resp), zap.Error(err))
+		}
+	}()
+	return at.SendLockCommand(cmd)
+}
 
 // CommandQueryModePref / CommandSetModePref 组网模式随 AT+GTACT 的 <rat> 一起管，
 // 单摘出来风险大（会改驻留制式），本实现不提供。
@@ -407,9 +508,52 @@ func (f *FibocomMTKCommand) ParseBandLockState(tech lock.CellTech, resp []string
 	return bands, len(bands) > 0
 }
 
-// ParseCellLockState 解析 `+GTCELLLOCK: <lockcell_status>,<cell_type>,<lock_type>,<arfcn>,<pci>,<scs>,<nr_band>`。
-// cell_type：1=NR、0=LTE；lock_type：1=仅频点、0=频点+PCI。
+// ParseCellLockState 解析锁小区状态：FM350 的 `+EMMCHLCK:` 或旧 GT 方言的 `+GTCELLLOCK:`。
 func (f *FibocomMTKCommand) ParseCellLockState(tech lock.CellTech, resp []string) (lock.CellLock, bool) {
+	if f.CellLockStyle == FibocomCellLockEMM {
+		return parseEMMCellLockState(tech, resp)
+	}
+	return parseGTCellLockState(tech, resp)
+}
+
+// parseEMMCellLockState 解析 `+EMMCHLCK: <on>,<act>,<gsm1900>,<arfcn>,<pci>[,<mode>]`。
+// on=0 表示未锁定；act 7=LTE / 11=NR；无 PCI 锁定回读为 65535（或省略）。
+func parseEMMCellLockState(tech lock.CellTech, resp []string) (lock.CellLock, bool) {
+	cl := lock.CellLock{Tech: tech}
+	for _, line := range resp {
+		i := strings.Index(strings.ToUpper(line), "+EMMCHLCK:")
+		if i < 0 {
+			continue
+		}
+		f := lock.SplitATFields(line[i+len("+EMMCHLCK:"):])
+		if len(f) == 0 {
+			continue
+		}
+		cl.RawValue = strings.Join(f, ",")
+		if lock.AtIntOr0(f, 0) == 0 {
+			continue // 未锁定
+		}
+		act := lock.AtIntOr0(f, 1)
+		if (act == 11) != (tech == lock.CellTechNR) {
+			continue // 这是另一技术域的锁
+		}
+		cl.Locked = true
+		cl.ARFCN = lock.AtIntOr0(f, 3)
+		pci := lock.AtIntOr0(f, 4)
+		if len(f) >= 5 && pci != 65535 {
+			cl.PCID = pci
+			cl.LockType = lock.CellLockARFCNPCI
+		} else {
+			cl.LockType = lock.CellLockARFCN
+			cl.PCID = 0
+		}
+	}
+	return cl, true
+}
+
+// parseGTCellLockState 解析 `+GTCELLLOCK: <lockcell_status>,<cell_type>,<lock_type>,<arfcn>,<pci>,<scs>,<nr_band>`。
+// cell_type：1=NR、0=LTE；lock_type：1=仅频点、0=频点+PCI。
+func parseGTCellLockState(tech lock.CellTech, resp []string) (lock.CellLock, bool) {
 	cl := lock.CellLock{Tech: tech}
 	for _, line := range resp {
 		i := strings.Index(strings.ToUpper(line), "+GTCELLLOCK:")
@@ -464,7 +608,11 @@ func (f *FibocomMTKCommand) BandCapabilityNote(lock.CellTech) string {
 
 // StatusNote 锁网页下方的机型提示。
 func (f *FibocomMTKCommand) StatusNote() string {
+	cell := "AT+GTCELLLOCK（cell_type 1=NR/0=LTE，lock_type 1=仅频点/0=频点+PCI）。"
+	if f.CellLockStyle == FibocomCellLockEMM {
+		cell = "AT+EMMCHLCK（FM350 固件；下发前先切离线态，完成或失败后恢复在线）。"
+	}
 	return "广和通（MTK/展锐平台，如 FM350-GL / FM650-CN）：锁频段用 AT+GTACT" +
 		"（命令含驻留制式与另一制式频段，下发会先回读再整串改写）；" +
-		"锁小区用 AT+GTCELLLOCK（cell_type 1=NR/0=LTE，lock_type 1=仅频点/0=频点+PCI）。"
+		"锁小区用 " + cell
 }

@@ -93,6 +93,8 @@ type NSAIndependent = iface.NSAIndependent
 
 type BandLockSetter = iface.BandLockSetter
 
+type CellLockSetter = iface.CellLockSetter
+
 type NetLocker = iface.NetLocker
 
 type LockVendorOps = iface.LockVendorOps
