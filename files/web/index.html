@@ -3749,12 +3749,20 @@ function cellCards(cells) {
   return '<div class="tiles">' + cells.map(c => {
     const kind = c.serving ? '服务小区' : (c.intra_cell ? '同频邻区' : '异频邻区');
     const band = dash(c.band);
+    // 每条基站后面带「锁定」按钮：锁小区只支持 LTE/NR，且必须有频点
+    const tech = String(c.tech || '').toUpperCase();
+    const arfcn = Number(c.earfcn) || 0;
+    const pcid = (c.pcid === undefined || c.pcid === null) ? '' : c.pcid;
+    const lockBtn = (tech === 'LTE' || tech === 'NR') && arfcn > 0
+      ? `<button class="act sm" data-lock-cell data-tech="${esc(tech)}" data-earfcn="${arfcn}" data-pcid="${esc(pcid)}" title="锁定到该小区（${esc(tech)} 频点 ${arfcn}${pcid === '' ? '' : ' / PCI ' + esc(pcid)}）">锁定</button>`
+      : `<button class="act sm" disabled title="该小区未上报 ${tech === 'LTE' || tech === 'NR' ? '频点' : '支持的制式（仅支持锁 LTE/NR）'}，无法锁定">锁定</button>`;
     return `<div class="tile">
       <div class="tile-hd">
         <span class="pill ${c.serving ? 'on' : ''}">${esc(dash(c.tech))}</span>
         ${band === '-' ? '' : `<span class="pill">B${esc(band)}</span>`}
         <span class="pill">${esc(kind)}</span>
         <span class="op-name push-r muted">${opIcon(c.mcc, c.mnc, c.operator)}${esc(dash(c.operator))}</span>
+        ${lockBtn}
       </div>
       <div class="tile-kv">
         ${field('频点', c.earfcn)}${field('PCI', c.pcid)}
@@ -7475,7 +7483,8 @@ $('#btnFillServing').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-$('#btnCellLock').onclick = e => run(e.target, async () => {
+// cellLockBody 取锁小区表单当前值拼成 /api/lock/cell 请求体（表单按钮与扫描结果按钮共用）
+function cellLockBody() {
   const body = {
     modem_id: curId,
     tech: $('#cellTech').value,
@@ -7486,8 +7495,29 @@ $('#btnCellLock').onclick = e => run(e.target, async () => {
   if ($('#cellPcid').value) body.pcid = parseInt($('#cellPcid').value, 10);
   if ($('#cellType').value !== 'auto') body.lock_type = parseInt($('#cellType').value, 10);
   if ($('#cellScs').value) body.scs = parseInt($('#cellScs').value, 10);
-  renderLock(await post('/api/lock/cell', body));
+  return body;
+}
+
+$('#btnCellLock').onclick = e => run(e.target, async () => {
+  renderLock(await post('/api/lock/cell', cellLockBody()));
   toast('小区锁定指令已下发');
+});
+
+// 基站扫描结果卡片上的「锁定」：自动填入频点 / PCI，沿用锁小区表单的下发逻辑
+document.addEventListener('click', e => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-lock-cell]') : null;
+  if (!btn) return;
+  run(btn, async () => {
+    $('#cellTech').value = btn.dataset.tech;
+    $('#cellArfcn').value = btn.dataset.earfcn;
+    $('#cellPcid').value = btn.dataset.pcid || '';
+    $('#cellType').value = 'auto';
+    $('#cellScs').value = '';
+    const body = cellLockBody();
+    renderLock(await post('/api/lock/cell', body));
+    toast(`小区锁定指令已下发：${body.tech} 频点 ${body.earfcn}` +
+      (body.pcid === undefined ? '（仅频点）' : ` / PCI ${body.pcid}`));
+  });
 });
 $('#btnCellUnlock').onclick = e => run(e.target, async () => {
   renderLock(await post('/api/lock/cell', { modem_id: curId, tech: $('#cellTech').value, lock_type: 0 }));
