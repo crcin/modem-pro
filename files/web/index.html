@@ -3857,7 +3857,7 @@ function cellCards(cells) {
         ${lockBtn}
       </div>
       <div class="tile-kv">
-        ${field('频点', c.earfcn)}${field('PCI', c.pcid)}
+        ${field('频点', c.earfcn)}${field('带宽', c.bandwidth ? c.bandwidth + ' MHz' : '')}${field('PCI', c.pcid)}
         ${sigField('RSRP', c.rsrp, 'dBm', rsrpLevel, -156, -44)}
         ${sigField('RSRQ', c.rsrq, 'dB', rsrqLevel, -43, 20)}
         ${sigField('RSSI', c.rssi, 'dBm', rsrpLevel, -156, -20)}
