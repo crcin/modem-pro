@@ -6570,6 +6570,21 @@ let watchdogDirty = false;
 const WATCHDOG_LOG_MAX = 50;
 let watchdogLogLines = [];
 const isWatchdogLogLine = l => typeof l === 'string' && l.includes('"msg":"net watchdog:');
+let watchdogLogLoading = 0;   // 正在 HTTP 加载中的请求数
+let watchdogLogReqSeq = 0;    // 只采用最后一次加载的响应
+let watchdogLogPushBuf = [];  // 加载期间到达的 WS 推送行，合并后再渲染
+
+// 按整行去重（HTTP 全量加载与 WS 推送会拿到同一批行），保留最后 N 条
+function dedupWatchdogLogs(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const l of rows || []) {
+    if (!isWatchdogLogLine(l) || seen.has(l)) continue;
+    seen.add(l);
+    out.push(l);
+  }
+  return out.slice(-WATCHDOG_LOG_MAX);
+}
 
 function renderWatchdogLogs() {
   const el = $('#watchdogLogs'), meta = $('#watchdogLogsMeta');
@@ -6585,13 +6600,26 @@ function renderWatchdogLogs() {
 async function loadWatchdogLogs() {
   const el = $('#watchdogLogs'), meta = $('#watchdogLogsMeta');
   if (meta) meta.textContent = '（加载中…）';
+  const seq = ++watchdogLogReqSeq;
+  watchdogLogLoading++;
   try {
     const r = await api('/api/netwatchdog/logs?lines=' + WATCHDOG_LOG_MAX);
-    watchdogLogLines = (r.lines || []).filter(isWatchdogLogLine).slice(-WATCHDOG_LOG_MAX);
+    if (seq !== watchdogLogReqSeq) return; // 已有更新的请求，丢弃旧响应
+    watchdogLogLines = dedupWatchdogLogs((r.lines || []).concat(watchdogLogPushBuf));
+    watchdogLogPushBuf = [];
     renderWatchdogLogs();
   } catch (err) {
+    if (seq !== watchdogLogReqSeq) return;
     if (el) el.textContent = '加载看门狗日志失败：' + err.message;
     if (meta) meta.textContent = '（加载失败）';
+  } finally {
+    if (watchdogLogLoading > 0) watchdogLogLoading--;
+    // 没有加载在途时，把期间攒下的推送行并入列表（并按整行去重）
+    if (watchdogLogLoading === 0 && watchdogLogPushBuf.length) {
+      watchdogLogLines = dedupWatchdogLogs(watchdogLogLines.concat(watchdogLogPushBuf));
+      watchdogLogPushBuf = [];
+      renderWatchdogLogs();
+    }
   }
 }
 
@@ -6599,9 +6627,13 @@ function onWatchdogLogsPush(d) {
   if (!d || !Array.isArray(d.lines) || activeTab() !== 'dial') return;
   const box = $('#watchdogLogsBox');
   if (!box || !box.open) return;
-  const fresh = d.lines.filter(isWatchdogLogLine);
+  const fresh = dedupWatchdogLogs(d.lines);
   if (!fresh.length) return;
-  watchdogLogLines = watchdogLogLines.concat(fresh).slice(-WATCHDOG_LOG_MAX);
+  if (watchdogLogLoading > 0) {
+    watchdogLogPushBuf = dedupWatchdogLogs(watchdogLogPushBuf.concat(fresh));
+    return; // 等加载回来统一合并渲染，避免重复
+  }
+  watchdogLogLines = dedupWatchdogLogs(watchdogLogLines.concat(fresh));
   renderWatchdogLogs();
 }
 
