@@ -1494,13 +1494,47 @@ func TestParseGTCCINFOFM350PositiveSINRAndNeighbourBounds(t *testing.T) {
 	if n := neighbours[0]; n.RSRP != 0 || n.RSSI != 0 || n.RSRQ != -12 || n.SINR != 0 {
 		t.Errorf("邻区 126 应留空 RSRP/RxLev/SINR: %d/%d/%d/%d", n.RSRP, n.RSSI, n.RSRQ, n.SINR)
 	}
-	// 邻区 636：超出 0~126 合法索引，应留空
-	if n := neighbours[1]; n.RSRP != 0 || n.RSSI != 0 || n.RSRQ != -12 {
-		t.Errorf("邻区 636 应留空 RSRP/RxLev: %d/%d/%d", n.RSRP, n.RSSI, n.RSRQ)
+	// 邻区 636：实机是 63.6（10 倍索引）→ 约 -93 dBm，不是越界丢弃
+	if n := neighbours[1]; n.RSRP != -93 || n.RSSI != -93 || n.RSRQ != -12 {
+		t.Errorf("邻区 636 信号 = %d/%d/%d, want -93/-93/-12（10 倍索引 63.6）", n.RSRP, n.RSSI, n.RSRQ)
 	}
 	// 邻区 70：正常索引 → 70-157 = -87 dBm
 	if n := neighbours[2]; n.RSRP != -87 || n.RSSI != -87 || n.RSRQ != -12 {
 		t.Errorf("邻区 70 信号 = %d/%d/%d, want -87/-87/-12", n.RSRP, n.RSSI, n.RSRQ)
+	}
+}
+
+// 实机应答（2026-12-21，中国电信 460/11，固件 81600.0000.00.29.24.02）：
+//
+//	服务小区: 1,9,460,11,760103,761E8A115,633984,675,5078,500,8,56,56,63
+//	邻区    : 2,9,460,11,FFFFFFF,00FFFFFFF,633984,230,,536,536,60
+//	         2,9,460,11,FFFFFFF,00FFFFFFF,633984,663,,476,476,47
+//
+// 邻区 rxlev/ss_rsrp 是 10 倍索引（536 = 53.6 → 约 -103 dBm、476 = 47.6 → 约 -109 dBm），
+// 不能按 0~126 整数索引丢掉，否则扫描页邻区 RSRP 全是 "-"。
+func TestParseGTCCINFOFM350NeighbourTenthsIndex(t *testing.T) {
+	serving, neighbours := cellpkg.ParseGTCCINFO([]string{
+		"+GTCCINFO:",
+		"1,9,460,11,760103,761E8A115,633984,675,5078,500,8,56,56,63",
+		"2,9,460,11,FFFFFFF,00FFFFFFF,633984,230,,536,536,60",
+		"2,9,460,11,FFFFFFF,00FFFFFFF,633984,663,,476,476,47",
+		"OK",
+	})
+	if len(serving) != 1 || len(neighbours) != 2 {
+		t.Fatalf("serving=%d neighbours=%d, want 1/2", len(serving), len(neighbours))
+	}
+	// 服务小区：0~126 整数索引；56-157=-101；RSRQ 63 → -12；SINR 8 dB；带宽 500→100MHz
+	if c := serving[0]; c.RSRP != -101 || c.RSSI != -101 || c.RSRQ != -12 || c.SINR != 8 || c.Band != 78 || c.Bandwidth != 100 {
+		t.Errorf("服务小区 = rsrp%d/rssi%d/rsrq%d/sinr%d band%d bw%d, want -101/-101/-12/8 78/100",
+			c.RSRP, c.RSSI, c.RSRQ, c.SINR, c.Band, c.Bandwidth)
+	}
+	// 邻区 536：53.6-157=-103.4 → -103 dBm；RSRQ 60 → (60+1)*0.5-44=-13.5 → -14
+	if n := neighbours[0]; n.RSRP != -103 || n.RSSI != -103 || n.RSRQ != -14 || n.SINR != 0 {
+		t.Errorf("邻区 536 信号 = %d/%d/%d/%d, want -103/-103/-14/0", n.RSRP, n.RSSI, n.RSRQ, n.SINR)
+	}
+	// 邻区 476：47.6-157=-109.4 → -109 dBm；RSRQ 47 → (47+1)*0.5-44=-20
+	if n := neighbours[1]; n.RSRP != -109 || n.RSSI != -109 || n.RSRQ != -20 {
+		t.Errorf("邻区 476 信号 = %d/%d/%d, want -109/-109/-20", n.RSRP, n.RSSI, n.RSRQ)
 	}
 }
 

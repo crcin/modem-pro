@@ -1498,7 +1498,15 @@ func parseGTCCINFRowAs(tech iface.CellTech, serving bool, row string, style gtcc
 	// FM350 的邻区行（12 格）那两格是 SS-SINR / RxLev，硬读会得到假频段/假带宽。
 	if len(f) >= 14 || !style.bandInServing {
 		ci.Band = gtccBand(tech, f[8])
-		ci.Bandwidth = gtccBandwidth(tech, f[9])
+		if style.sinrRawDB && tech == iface.CellTechNR {
+			// FM350 的 NR 带宽按 0.2 MHz 步进编码（手册带宽表：25→5MHz … 500→100MHz），
+			// 不是 FM650 那种直接给 MHz（100 = 100MHz）。
+			if n := gtccDec(f[9]); n > 0 {
+				ci.Bandwidth = n / 5
+			}
+		} else {
+			ci.Bandwidth = gtccBandwidth(tech, f[9])
+		}
 	}
 	// TAC / CellID 都是十六进制（见文件头注释的实测依据）；
 	// ARFCN / PCI 两家固件写法不同：标签式是十六进制，无标签式（FM350）是十进制
@@ -1531,25 +1539,46 @@ func parseGTCCINFRowAs(tech iface.CellTech, serving bool, row string, style gtcc
 		n := len(f)
 		rsrqIdx, rsrpIdx, rxlevIdx := gtccDec(f[n-1]), gtccDec(f[n-2]), gtccDec(f[n-3])
 		if tech == iface.CellTechNR {
-			// FM350 邻区行在未测量时把 RxLev/RSRP 都填 126（手册 126 是最高档
-			// "≥ -31 dBm"，但实机它是占位哨兵，不能折算成 -31 dBm）。
+			// FM350 邻区行有两套实机标度：
+			//   · 646/546/476 这类 >126 的值是 **10 倍索引**（546 = 索引 54.6，
+			//     约 -102 dBm）—— 实测固件 81600.0000.00.29.24.02 的 NR 邻区
+			//     rxlev/ss_rsrp 就是这种写法（都以 6 结尾，随信号连续变化）；
+			//     手册 §11.1.15 的 0~126 是服务小区那种整数索引口径。
+			//   · 126 / 255 仍是未测量占位（手册 126 是最高档 "≥ -31 dBm"，
+			//     但实机邻区拿它当占位哨兵，不能折算成 -31 dBm）。
+			// 不能因为 >126 就丢弃，否则界面邻区 RSRP 全是 "-"。
+			rsrpTenths, rxlevTenths := false, false
 			if !serving && style.sinrRawDB {
-				if rsrpIdx == 126 {
+				switch {
+				case rsrpIdx == 126 || rsrpIdx == 255:
 					rsrpIdx = 0
+				case rsrpIdx > 126 && rsrpIdx <= 1269:
+					rsrpTenths = true
 				}
-				if rxlevIdx == 126 {
+				switch {
+				case rxlevIdx == 126 || rxlevIdx == 255:
 					rxlevIdx = 0
+				case rxlevIdx > 126 && rxlevIdx <= 1269:
+					rxlevTenths = true
 				}
 			}
 			// 索引 0 = 模组未上报（3GPP：RSRP 索引 0 表示 "小于 -156dBm"）
-			if rsrpIdx > 0 && rsrpIdx <= 126 {
-				ci.RSRP = rsrpIdx - 157
+			if rsrpIdx > 0 && (rsrpIdx <= 126 || rsrpTenths) {
+				if rsrpTenths {
+					ci.RSRP = gtccRound(float64(rsrpIdx)/10.0 - 157)
+				} else {
+					ci.RSRP = rsrpIdx - 157
+				}
 			}
 			if rsrqIdx > 0 && rsrqIdx <= 126 {
 				ci.RSRQ = gtccRound((float64(rsrqIdx)+1)*0.5 - 44)
 			}
-			if rxlevIdx > 0 && rxlevIdx <= 126 {
-				ci.RSSI = rxlevIdx - 157 // RxLev 借 RSSI 字段展示（NR 的 RSRP/RxLev 同基准）
+			if rxlevIdx > 0 && (rxlevIdx <= 126 || rxlevTenths) {
+				if rxlevTenths {
+					ci.RSSI = gtccRound(float64(rxlevIdx)/10.0 - 157)
+				} else {
+					ci.RSSI = rxlevIdx - 157 // RxLev 借 RSSI 字段展示（NR 的 RSRP/RxLev 同基准）
+				}
 			}
 			// SS-SINR 固定在 RxLev 前一格（服务小区行第 11 格）。
 			// FM350 无标签行直接给 dB 原值（实测 12/14 与 AT+CESQ 索引换算吻合）；
