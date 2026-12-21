@@ -244,6 +244,26 @@ v6_fix_models = []
 lan6_fix_models = []
 
 
+[apn.operators]
+# 运营商默认 APN 映射表（自动拨号用；改完重启 modemd 生效：/etc/init.d/modemd restart）。
+#   key   = MCC+MNC（PLMN，如中国电信 46011）
+#   value = 按优先级排列的 APN 列表；自动拨号会把列表逐个写到数据 cid 上尝试，直到拨通。
+# 一个运营商有多个 APN 时按想优先用的顺序往下写。
+# 表里没有当前运营商时，沿用原有逻辑（模组已有上下文 / 上次成功的 APN）。
+# 手动「拨号」填了 APN 仍以手填为准；ims / sos 等内部 APN 会被忽略。
+"46000" = ["cmnet", "cmwap"]            # 中国移动
+"46002" = ["cmnet", "cmwap"]
+"46004" = ["cmnet", "cmwap"]
+"46007" = ["cmnet", "cmwap"]
+"46008" = ["cmnet", "cmwap"]
+"46001" = ["3gnet", "3gwap"]            # 中国联通
+"46006" = ["3gnet", "3gwap"]
+"46009" = ["3gnet", "3gwap"]
+"46003" = ["ctnet", "ctiot", "ctwap"]   # 中国电信
+"46005" = ["ctnet", "ctiot", "ctwap"]
+"46011" = ["ctnet", "ctiot", "ctwap"]
+"46015" = ["cbnet"]                     # 中国广电
+
 [dial]
 # 拨号 / 写 APN 之后的自动激活行为（实现见 module/kernel/pdp_ims.go）。
 #   activate_ims  写完 APN（自动重新激活那个 cid 的同时）与拨号成功后，

@@ -87,7 +87,7 @@ func autoWANForModem(mod *Modem) {
 	// 模组自己重启（USB 重新枚举）会把运行期写的上下文抹掉，只有记着 cid+APN 才能重建
 	// （见 netprov.go 的 dialProfile）。连着的每一轮都是同样的值，代价只是加锁写一次 map。
 	if st.State == dial.DialConnected && ValidAPN(st.APN) && !atparse.IsInternal(st.APN) {
-		rememberGoodDial(mod.ID, st.CID, st.APN, st.PDPType, mod.IMEI)
+		rememberGoodDial(mod.ID, st.CID, st.APN, st.PDPType, mod.IMEI, mod.operatorPLMN(false))
 	}
 	// 拨通了：清零"连续失败"计数（僵尸态复位的触发条件之一，见 netprov_zombie.go）
 	if st.State == dial.DialConnected {

@@ -168,6 +168,8 @@ type dialProfile struct {
 	// IMEI 记下当时那台模组 —— 模组拔掉后 id 可能被另一台复用，靠它避免把上一台的 APN
 	// 写到新模组上（见 autoDialTry 里的比对）。
 	IMEI string
+	// PLMN 拨通时这张卡的归属运营商 MCC+MNC（如 46011），换运营商卡时用来识别旧档案。
+	PLMN string
 }
 
 // setAutoWANInfo 记下最近一次结果
@@ -179,10 +181,10 @@ func setAutoWANInfo(id int, info AutoWANInfo) {
 
 // rememberGoodDialCID 记住"这台模组哪个 cid 真的拨通过"，下次自动拨号先试它。
 // 内存级即可：拔插/重启后重试一遍候选列表，代价很小。
-func rememberGoodDialCID(id, cid int) { rememberGoodDial(id, cid, "", "", "") }
+func rememberGoodDialCID(id, cid int) { rememberGoodDial(id, cid, "", "", "", "") }
 
 // rememberGoodDial 记住拨成功的 cid 与它实际用的 APN / PDP 类型（见 dialProfile）。
-func rememberGoodDial(id, cid int, apn, pdpType, imei string) {
+func rememberGoodDial(id, cid int, apn, pdpType, imei, plmn string) {
 	if cid <= 0 {
 		return
 	}
@@ -193,6 +195,7 @@ func rememberGoodDial(id, cid int, apn, pdpType, imei string) {
 		APN:     strings.TrimSpace(apn),
 		PDPType: strings.TrimSpace(pdpType),
 		IMEI:    strings.TrimSpace(imei),
+		PLMN:    digitsOnly(plmn),
 	}
 	saveGoodDialLocked()
 	autoWANMu.Unlock()

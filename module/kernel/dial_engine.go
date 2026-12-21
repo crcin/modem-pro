@@ -438,7 +438,7 @@ func (mod *Modem) Dial(req dial.DialRequest) (*dial.DialState, error) {
 	// 自动拨号要靠它把那条例重建出来（见 netprov.go 的 dialProfile）。
 	// 内部上下文（IMS / sos）不算 —— 它们不是上网用的。
 	if ValidAPN(apnInUse) && !atparse.IsInternal(apnInUse) {
-		rememberGoodDial(mod.ID, cid, apnInUse, typeInUse, mod.IMEI)
+		rememberGoodDial(mod.ID, cid, apnInUse, typeInUse, mod.IMEI, mod.operatorPLMN(false))
 	}
 
 	mod.dialUpdate(func(s *dial.DialState) {

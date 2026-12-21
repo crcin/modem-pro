@@ -1625,7 +1625,7 @@ func TestModemIDFromIface(t *testing.T) {
 // 由 autoDialTry 里的 IMEI 比对兜住）。
 func TestForgetAutoWAN(t *testing.T) {
 	setAutoWANInfo(42, AutoWANInfo{At: time.Now(), Iface: "modem42", Created: true})
-	rememberGoodDial(42, 3, "ctnet", "IPV4V6", "860000000000001")
+	rememberGoodDial(42, 3, "ctnet", "IPV4V6", "860000000000001", "")
 	autoDialTried[42] = time.Now()
 	forgetAutoWAN(42)
 	if _, ok := AutoWANInfoFor(42); ok {
@@ -1805,7 +1805,7 @@ func TestGoodDialPersists(t *testing.T) {
 		autoWANMu.Unlock()
 	}()
 
-	rememberGoodDial(7, 3, "ctnet", "IPV4V6", "860000000000007")
+	rememberGoodDial(7, 3, "ctnet", "IPV4V6", "860000000000007", "")
 
 	// 模拟 modemd 重启：清掉内存再读
 	autoWANMu.Lock()

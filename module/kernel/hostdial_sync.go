@@ -159,6 +159,19 @@ func hostDialAPN(mod *Modem, st *dial.DialState) string {
 			return apn
 		}
 	}
+	if mod != nil {
+		plmn := mod.operatorPLMN(false)
+		if mapped := operatorAPNs(plmn); len(mapped) > 0 {
+			prof := preferredDialProfile(mod.ID)
+			if prof.IMEI != "" && mod.IMEI != "" && prof.IMEI != mod.IMEI {
+				prof = dialProfile{}
+			}
+			if ValidAPN(prof.APN) && containsAPNFold(mapped, prof.APN) {
+				return strings.TrimSpace(prof.APN)
+			}
+			return mapped[0]
+		}
+	}
 	if _, apn := pickAutoDialCID(mod); ValidAPN(apn) {
 		return strings.TrimSpace(apn)
 	}

@@ -267,6 +267,12 @@ type Config struct {
 		// NetWatchdogIface 探测网卡（留空 = 自动从模组数据网卡取）。
 		NetWatchdogIface string `toml:"net_watchdog_iface"`
 	} `toml:"net"`
+	// APN 运营商默认 APN 映射（[apn.operators]）。
+	APN struct {
+		// Operators key = MCC+MNC/PLMN（如 46011），value = 按优先级排列的 APN 列表。
+		// 自动拨号时按当前 SIM 归属运营商查表，依次尝试；列表为空/未配置则沿用原有逻辑。
+		Operators map[string][]string `toml:"operators"`
+	} `toml:"apn"`
 	// Dial 拨号行为开关（见 dial_engine.go / pdp_ims.go）。
 	Dial struct {
 		// ActivateIMS 拨号成功（或写完 APN）之后，是否顺手把模组的 **IMS 上下文**
@@ -530,6 +536,26 @@ func Load() error {
 	if strings.TrimSpace(Cfg.Net.NetWatchdogTargetV6) == "" {
 		Cfg.Net.NetWatchdogTargetV6 = "2400:3200::1"
 	}
+	// 运营商默认 APN 映射：归一化 key（只留数字，忽略空格/-/_）并去掉空 APN / 重复项。
+	if len(Cfg.APN.Operators) > 0 {
+		norm := make(map[string][]string, len(Cfg.APN.Operators))
+		for k, list := range Cfg.APN.Operators {
+			nk := normalizePLMN(k)
+			if nk == "" {
+				continue
+			}
+			seen := map[string]bool{}
+			for _, a := range list {
+				a = strings.TrimSpace(a)
+				if a == "" || seen[strings.ToLower(a)] {
+					continue
+				}
+				seen[strings.ToLower(a)] = true
+				norm[nk] = append(norm[nk], a)
+			}
+		}
+		Cfg.APN.Operators = norm
+	}
 	// 拨号时顺带激活 IMS 上下文：不写也算开（用户要求「APN 要自动激活对应的 PDP 和 ims」）。
 	Cfg.Dial.ActivateIMSSet = md.IsDefined("dial", "activate_ims")
 	if !Cfg.Dial.ActivateIMSSet {
@@ -546,6 +572,36 @@ func Load() error {
 	}
 	if Cfg.Server.PidFile == "" {
 		Cfg.Server.PidFile = defaultPidFile()
+	}
+	return nil
+}
+
+// normalizePLMN 把 MCC+MNC 归一化成纯数字（容忍配置里写成 460-11 或 460 11）。
+func normalizePLMN(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// OperatorAPNs 返回 [apn.operators] 里某运营商（MCC+MNC，如 "46011"）配置的 APN 列表。
+// 返回副本；未配置返回 nil。
+func OperatorAPNs(plmn string) []string {
+	want := normalizePLMN(plmn)
+	if want == "" {
+		return nil
+	}
+	if list, ok := Cfg.APN.Operators[want]; ok {
+		return append([]string(nil), list...)
+	}
+	// 兼容未走 Load() 归一化的直接赋值（测试/嵌入调用）
+	for k, list := range Cfg.APN.Operators {
+		if normalizePLMN(k) == want {
+			return append([]string(nil), list...)
+		}
 	}
 	return nil
 }
