@@ -16,6 +16,7 @@ package kernel
 
 import (
 	"context"
+	"fmt"
 	"modemd/module/config"
 	"modemd/module/dial"
 	"modemd/module/hostnic"
@@ -39,14 +40,149 @@ const (
 	netWatchdogPingTimeout           = 2 * time.Second
 )
 
-// NetWatchdogEnabled 看门狗要不要跑：配置开着 + Linux + OpenWrt。
-func NetWatchdogEnabled() bool {
-	return config.Cfg.Net.NetWatchdog && runtime.GOOS == "linux" && hostnic.IsOpenWrt()
+// NetWatchdogSupported 当前平台是否支持内建看门狗（仅 Linux + OpenWrt）。
+func NetWatchdogSupported() bool {
+	return runtime.GOOS == "linux" && hostnic.IsOpenWrt()
 }
 
-// NetWatchdogLoop 上行看门狗周期循环（由 main 起一个 goroutine）。
-func NetWatchdogLoop(mgr *ModemManager, every time.Duration) {
+// NetWatchdogEnabled 配置上是否开启看门狗（并受平台限制）。
+func NetWatchdogEnabled() bool {
+	return config.Cfg.Net.NetWatchdog && NetWatchdogSupported()
+}
+
+type netWatchdogController struct {
+	mu      sync.Mutex
+	mgr     *ModemManager
+	cancel  context.CancelFunc
+	done    chan struct{}
+	running bool
+}
+
+var netWatchdogCtl netWatchdogController
+
+// InitNetWatchdog 初始化看门狗控制器：按配置 [net] net_watchdog 决定是否启动。
+// 由 main 在 Linux + OpenWrt 上调用（即使初始关闭也要初始化，页面之后才能启动）。
+func InitNetWatchdog(mgr *ModemManager) {
+	if !NetWatchdogSupported() {
+		return
+	}
+	netWatchdogCtl.mu.Lock()
+	netWatchdogCtl.mgr = mgr
+	netWatchdogCtl.mu.Unlock()
+	if config.Cfg.Net.NetWatchdog {
+		netWatchdogCtl.start(mgr)
+	}
+}
+
+// NetWatchdogSetEnabled 启停看门狗：写回 [net] net_watchdog 并立即生效。
+func NetWatchdogSetEnabled(on bool) error {
+	if !NetWatchdogSupported() {
+		return fmt.Errorf("当前平台不支持内建看门狗（仅 Linux + OpenWrt）")
+	}
+	netWatchdogCtl.mu.Lock()
+	mgr := netWatchdogCtl.mgr
+	netWatchdogCtl.mu.Unlock()
+	if on && mgr == nil {
+		return fmt.Errorf("看门狗尚未初始化（模组管理器未就绪）")
+	}
+	if err := config.SetNetWatchdog(on); err != nil {
+		return err
+	}
+	if on {
+		netWatchdogCtl.start(mgr)
+	} else {
+		netWatchdogCtl.stop()
+	}
+	return nil
+}
+
+// NetWatchdogSetConfig 修改 ping 频率与 IPv4/IPv6 探测地址：写回配置并热重载。
+func NetWatchdogSetConfig(intervalSec int, targetV4, targetV6 string) error {
+	if !NetWatchdogSupported() {
+		return fmt.Errorf("当前平台不支持内建看门狗（仅 Linux + OpenWrt）")
+	}
+	if err := config.SetNetWatchdogConfig(intervalSec, targetV4, targetV6); err != nil {
+		return err
+	}
+	netWatchdogCtl.mu.Lock()
+	running, mgr := netWatchdogCtl.running, netWatchdogCtl.mgr
+	netWatchdogCtl.mu.Unlock()
+	if running && mgr != nil {
+		netWatchdogCtl.stop()
+		netWatchdogCtl.start(mgr)
+	}
+	return nil
+}
+
+// NetWatchdogStatus 返回看门狗配置与运行状态（给页面显示）。
+func NetWatchdogStatus() NetWatchdogInfo {
+	st := NetWatchdogInfo{
+		Supported:         NetWatchdogSupported(),
+		Enabled:           config.Cfg.Net.NetWatchdog,
+		IntervalSec:       int(config.Cfg.Net.NetWatchdogInterval / time.Second),
+		TargetV4:          strings.TrimSpace(config.Cfg.Net.NetWatchdogTargetV4),
+		TargetV6:          strings.TrimSpace(config.Cfg.Net.NetWatchdogTargetV6),
+		FailThreshold:     config.Cfg.Net.NetWatchdogFailThreshold,
+		RedialCooldownSec: int(config.Cfg.Net.NetWatchdogRedialCooldown / time.Second),
+	}
+	if st.IntervalSec <= 0 {
+		st.IntervalSec = int(defaultNetWatchdogInterval / time.Second)
+	}
+	if st.TargetV4 == "" {
+		st.TargetV4 = defaultNetWatchdogTargetV4
+	}
+	if st.TargetV6 == "" {
+		st.TargetV6 = defaultNetWatchdogTargetV6
+	}
+	if st.FailThreshold <= 0 {
+		st.FailThreshold = defaultNetWatchdogFailThreshold
+	}
+	if st.RedialCooldownSec <= 0 {
+		st.RedialCooldownSec = int(defaultNetWatchdogRedialCooldown / time.Second)
+	}
+	netWatchdogCtl.mu.Lock()
+	st.Running = netWatchdogCtl.running
+	netWatchdogCtl.mu.Unlock()
+	return st
+}
+
+func (c *netWatchdogController) start(mgr *ModemManager) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if mgr != nil {
+		c.mgr = mgr
+	}
+	if c.running || c.mgr == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.cancel, c.done, c.running = cancel, done, true
+	go func(m *ModemManager) {
+		defer close(done)
+		netWatchdogLoop(ctx, m)
+	}(c.mgr)
+}
+
+func (c *netWatchdogController) stop() {
+	c.mu.Lock()
+	cancel, done := c.cancel, c.done
+	c.cancel, c.done, c.running = nil, nil, false
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func netWatchdogLoop(ctx context.Context, mgr *ModemManager) {
 	cfg := config.Cfg.Net
+	every := cfg.NetWatchdogInterval
 	if every <= 0 {
 		every = defaultNetWatchdogInterval
 	}
@@ -82,8 +218,14 @@ func NetWatchdogLoop(mgr *ModemManager, every time.Duration) {
 
 	t := time.NewTicker(every)
 	defer t.Stop()
-	for range t.C {
-		w.tick(mgr)
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Info("net watchdog: stopped")
+			return
+		case <-t.C:
+			w.tick(mgr)
+		}
 	}
 }
 

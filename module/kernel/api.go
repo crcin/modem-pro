@@ -104,6 +104,10 @@ func RegisterRoutes(mgr *ModemManager, ui http.HandlerFunc) http.Handler {
 	mux.HandleFunc("/api/dial/mode", apiDialMode(mgr))
 	// 「拨号上网」页面最上面那个**拨号总开关**（[net] dial_enabled，默认开）
 	mux.HandleFunc("/api/dial/enable", apiDialEnable(mgr))
+	// 上行看门狗：状态读取 / 启动停止 / ping 频率与地址配置（写回 [net]，立即生效）
+	mux.HandleFunc("/api/netwatchdog", apiNetWatchdog())
+	mux.HandleFunc("/api/netwatchdog/toggle", apiNetWatchdogToggle())
+	mux.HandleFunc("/api/netwatchdog/config", apiNetWatchdogConfig())
 
 	// 主机网卡（FM350 特例：模组侧不发 DHCP，要手工把网卡 IP 配成与模组对应）
 	mux.HandleFunc("/api/host/nic", apiHostNIC(mgr))

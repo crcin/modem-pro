@@ -1354,6 +1354,45 @@
       <div id="dialSteps" style="margin-top:10px"></div>
     </div>
 
+    <!-- 上行连通性看门狗（内建自动重拨）：运行状态 + 启动/停止 + ping 频率/地址配置 -->
+    <div class="card" id="netWatchdogCard">
+      <div class="card-hd"><h3>上行看门狗<span class="tip">
+          <button type="button" class="tip-btn" aria-label="上行看门狗说明">?</button>
+          <span class="tip-pop" role="tooltip">
+            <b>内建断网检测 + 自动重拨</b>（替代原外置脚本）。
+            <br>• 每 <b>Ping 频率</b> 经模组数据网卡（自动识别，通常 <code>eth1</code>）同时 ping IPv4 / IPv6 地址，任一协议通即算在线；
+            <br>• 连续失败达到阈值（默认 2 轮）判定断网，调用 <code>modemd</code> 自己的拨号逻辑「先断后连」重拨（<b>不重启模组</b>）；
+            <br>• 断网期间按冷却时间节流（默认 60 秒最多重拨一次）；恢复后日志记录断网时长；
+            <br>• <b>停止看门狗</b>后不再探测，断网也不会自动重拨；当前状态与结果见 <code>/var/log/modemd.log</code>。
+          </span>
+        </span></h3>
+        <span class="push-r">
+          <span class="pill off" id="netWatchdogPill">已停止</span>
+          <button class="act" id="btnWatchdogStart" title="启动看门狗：按当前 Ping 频率和地址探测，断网自动重拨">启动看门狗</button>
+          <button class="act danger" id="btnWatchdogStop" title="停止看门狗：不再探测，断网也不会自动重拨">停止看门狗</button>
+        </span>
+      </div>
+      <div class="muted" id="watchdogHint">加载中…</div>
+      <div class="row" style="margin-top:10px">
+        <label class="muted" for="watchdogInterval">Ping 频率</label>
+        <input id="watchdogInterval" type="number" min="1" max="3600" step="1" style="width:88px"
+               title="看门狗 ping 间隔（1~3600 秒）">
+        <span class="muted">秒</span>
+        <label class="muted" for="watchdogV4">IPv4 ping 地址</label>
+        <input id="watchdogV4" type="text" placeholder="223.5.5.5" style="width:150px"
+               title="IPv4 探测目标地址">
+        <label class="muted" for="watchdogV6">IPv6 ping 地址</label>
+        <input id="watchdogV6" type="text" placeholder="2400:3200::1" style="width:190px"
+               title="IPv6 探测目标地址">
+        <button class="act" id="btnWatchdogSave" title="保存看门狗 Ping 频率和地址（写回 config.toml，运行中立即生效）">保存</button>
+      </div>
+      <p class="muted" style="margin:12px 0 0">
+        看门狗在 Linux + OpenWrt 上生效。配置写回 <code>config.toml</code> 的 <code>[net] net_watchdog</code> /
+        <code>net_watchdog_interval</code> / <code>net_watchdog_target_v4</code> / <code>net_watchdog_target_v6</code>，重启不丢；
+        修改 Ping 频率或地址后运行中的看门狗会立即按新配置探测。
+      </p>
+    </div>
+
     <!-- 主机网卡（FM350 特例）面板：按用户要求不再显示（2026-10-02）。
          后端 /api/host/nic* 与 web/index.html 里的 hostNic* 逻辑都还在，
          想恢复就把这块卡片放回来（JS 里用 HOST_NIC_UI 判断卡片在不在）。 -->
@@ -5233,6 +5272,7 @@ function loadTabData(name) {
       loadDial(false).catch(() => {});
       dialPrefill().catch(() => {});   // 用模组里配好的上下文把 CID/APN 填成默认值
       loadHostNic(false).catch(() => {}); // 主机网卡面板已下线（loadHostNic 内部直接返回，不请求接口）
+      loadNetWatchdog().catch(() => {});  // 上行看门狗：状态 + Ping 频率/地址
       break;
     case 'changes':
       loadChanges().catch(() => {});
@@ -6515,6 +6555,90 @@ async function applyDialEnable(on) {
     if (cb) cb.disabled = false;
     renderDialEnable(null);
   }
+}
+
+/* ---------- 上行看门狗（内建自动重拨）----------
+   GET /api/netwatchdog 读状态；POST /api/netwatchdog/toggle 启停；
+   POST /api/netwatchdog/config 改 ping 频率与 IPv4/IPv6 地址（写回 config.toml，运行中立即生效）。 */
+let watchdogState = null;
+let watchdogDirty = false;
+
+function renderNetWatchdog(d) {
+  if (!d) return;
+  watchdogState = d;
+  const supported = !!d.supported;
+  const running = !!d.running;
+  const pill = $('#netWatchdogPill'), hint = $('#watchdogHint');
+  if (pill) {
+    pill.textContent = !supported ? '不支持' : (running ? '运行中' : '已停止');
+    pill.className = 'pill ' + (running ? 'on' : 'off');
+  }
+  if (hint) {
+    if (!supported) {
+      hint.textContent = '当前平台不支持内建看门狗（仅 Linux + OpenWrt 生效）。';
+    } else if (running) {
+      hint.innerHTML = `看门狗运行中：每 <b>${esc(d.interval_sec)}</b> 秒探测 IPv4 / IPv6，连续失败判定断网后自动重拨（不重启模组）；断网期间两次重拨间隔 ≥ ${esc(d.redial_cooldown_sec)} 秒。`;
+    } else {
+      hint.innerHTML = '看门狗已停止：不再探测，断网也不会自动重拨。点「启动看门狗」按当前配置恢复。';
+    }
+  }
+  const busy = !supported;
+  const bStart = $('#btnWatchdogStart'), bStop = $('#btnWatchdogStop'), bSave = $('#btnWatchdogSave');
+  if (bStart) bStart.disabled = busy || running;
+  if (bStop) bStop.disabled = busy || !running;
+  if (bSave) bSave.disabled = busy;
+  if (!watchdogDirty) {
+    const iv = $('#watchdogInterval'), v4 = $('#watchdogV4'), v6 = $('#watchdogV6');
+    if (iv) iv.value = d.interval_sec;
+    if (v4) v4.value = d.target_v4 || '';
+    if (v6) v6.value = d.target_v6 || '';
+  }
+}
+
+async function loadNetWatchdog() {
+  const d = await api('/api/netwatchdog');
+  renderNetWatchdog(d);
+}
+
+async function postNetWatchdog(path, body, okMsg, resetDirty) {
+  for (const id of ['#btnWatchdogStart', '#btnWatchdogStop', '#btnWatchdogSave']) {
+    const b = $(id);
+    if (b) b.disabled = true;
+  }
+  try {
+    const st = await post(path, body);
+    if (resetDirty) watchdogDirty = false;
+    renderNetWatchdog(st);
+    toast(okMsg);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    renderNetWatchdog(watchdogState); // 无论成功失败都按最新状态恢复按钮可用性
+  }
+}
+
+$('#btnWatchdogStart').onclick = () =>
+  postNetWatchdog('/api/netwatchdog/toggle', { on: true }, '看门狗已启动', false);
+
+$('#btnWatchdogStop').onclick = () =>
+  postNetWatchdog('/api/netwatchdog/toggle', { on: false }, '看门狗已停止', false);
+
+$('#btnWatchdogSave').onclick = () => {
+  const sec = parseInt($('#watchdogInterval').value, 10);
+  const v4 = ($('#watchdogV4').value || '').trim();
+  const v6 = ($('#watchdogV6').value || '').trim();
+  if (!Number.isFinite(sec) || sec < 1 || sec > 3600) {
+    toast('Ping 频率需在 1~3600 秒之间', true);
+    return;
+  }
+  postNetWatchdog('/api/netwatchdog/config',
+    { interval_sec: sec, target_v4: v4, target_v6: v6 },
+    '看门狗 Ping 配置已保存并生效', true);
+};
+
+for (const id of ['#watchdogInterval', '#watchdogV4', '#watchdogV6']) {
+  const el = $(id);
+  if (el) el.addEventListener('input', () => { watchdogDirty = true; });
 }
 
 /* renderPcieActions：PCIe 模组才显示「PCIe 软复位」。

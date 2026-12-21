@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -939,6 +940,89 @@ func SetAllowRoaming(on bool) error {
 	}
 	Cfg.Net.AllowRoaming = on
 	Cfg.Net.AllowRoamingSet = true // 写回之后就是"显式写过"了
+	return nil
+}
+
+// SetNetWatchdog 把上行连通性看门狗总开关写回配置文件（[net] net_watchdog），
+// 并同步内存里的 Cfg。运行中的看门狗由 kernel 层据此启停。
+func SetNetWatchdog(on bool) error {
+	if ConfigPath == "" {
+		return fmt.Errorf("配置路径为空，无法写回")
+	}
+	b, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("读配置失败: %w", err)
+	}
+	text := string(b)
+	lineEnd := "\n"
+	if strings.Contains(text, "\r\n") {
+		lineEnd = "\r\n"
+	}
+	text, err = setTomlKey(text, "net", "net_watchdog", tomlBool(on), lineEnd)
+	if err != nil {
+		return err
+	}
+	_ = os.WriteFile(ConfigPath+".bak", b, 0o644)
+	tmp := ConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		return fmt.Errorf("写临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmp, ConfigPath); err != nil {
+		return fmt.Errorf("替换配置文件失败: %w", err)
+	}
+	Cfg.Net.NetWatchdog = on
+	return nil
+}
+
+// SetNetWatchdogConfig 把看门狗 ping 频率与 IPv4/IPv6 探测地址写回配置文件，
+// 并同步内存里的 Cfg（运行中的看门狗由 kernel 层热重载）。三个键一次原子写入。
+func SetNetWatchdogConfig(intervalSec int, targetV4, targetV6 string) error {
+	if intervalSec < 1 || intervalSec > 3600 {
+		return fmt.Errorf("ping 频率需在 1~3600 秒之间")
+	}
+	targetV4 = strings.TrimSpace(targetV4)
+	targetV6 = strings.TrimSpace(targetV6)
+	if ip := net.ParseIP(targetV4); ip == nil || ip.To4() == nil {
+		return fmt.Errorf("IPv4 ping 地址格式不正确（例如 223.5.5.5）")
+	}
+	if ip := net.ParseIP(targetV6); ip == nil || ip.To4() != nil || !strings.Contains(targetV6, ":") {
+		return fmt.Errorf("IPv6 ping 地址格式不正确（例如 2400:3200::1）")
+	}
+	if ConfigPath == "" {
+		return fmt.Errorf("配置路径为空，无法写回")
+	}
+	b, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("读配置失败: %w", err)
+	}
+	text := string(b)
+	lineEnd := "\n"
+	if strings.Contains(text, "\r\n") {
+		lineEnd = "\r\n"
+	}
+	text, err = setTomlKey(text, "net", "net_watchdog_interval", tomlQuote(fmt.Sprintf("%ds", intervalSec)), lineEnd)
+	if err != nil {
+		return err
+	}
+	text, err = setTomlKey(text, "net", "net_watchdog_target_v4", tomlQuote(targetV4), lineEnd)
+	if err != nil {
+		return err
+	}
+	text, err = setTomlKey(text, "net", "net_watchdog_target_v6", tomlQuote(targetV6), lineEnd)
+	if err != nil {
+		return err
+	}
+	_ = os.WriteFile(ConfigPath+".bak", b, 0o644)
+	tmp := ConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		return fmt.Errorf("写临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmp, ConfigPath); err != nil {
+		return fmt.Errorf("替换配置文件失败: %w", err)
+	}
+	Cfg.Net.NetWatchdogInterval = time.Duration(intervalSec) * time.Second
+	Cfg.Net.NetWatchdogTargetV4 = targetV4
+	Cfg.Net.NetWatchdogTargetV6 = targetV6
 	return nil
 }
 
