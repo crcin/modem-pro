@@ -1301,9 +1301,15 @@ func Truncate(s string, max int) string {
 
 const LogTailBytes = 512 * 1024
 
-// tailLogFile 读日志文件最后 maxLines 行。maxLines<=0 时用 200，上限 5000。
+// TailFile 读日志文件最后 maxLines 行。maxLines<=0 时用 200，上限 5000。
 // 文件不存在或为空返回空切片（不算错误 —— 刚启动还没写日志是正常的）。
 func TailFile(path string, maxLines int) ([]string, error) {
+	return TailFileFilter(path, maxLines, nil)
+}
+
+// TailFileFilter 同 TailFile，但只保留 keep(line) 为 true 的行（keep 为 nil 不过滤）。
+// 过滤在收集之前做：maxLines 计的是命中行数，不会被大量无关日志挤出窗口。
+func TailFileFilter(path string, maxLines int, keep func(string) bool) ([]string, error) {
 	if maxLines <= 0 {
 		maxLines = 200
 	}
@@ -1346,6 +1352,9 @@ func TailFile(path string, maxLines int) ([]string, error) {
 			continue
 		}
 		line := strings.TrimRight(sc.Text(), "\r")
+		if keep != nil && !keep(line) {
+			continue
+		}
 		if len(ring) < maxLines {
 			ring = append(ring, line)
 			continue

@@ -106,6 +106,7 @@ func RegisterRoutes(mgr *ModemManager, ui http.HandlerFunc) http.Handler {
 	mux.HandleFunc("/api/dial/enable", apiDialEnable(mgr))
 	// 上行看门狗：状态读取 / 启动停止 / ping 频率与地址配置（写回 [net]，立即生效）
 	mux.HandleFunc("/api/netwatchdog", apiNetWatchdog())
+	mux.HandleFunc("/api/netwatchdog/logs", apiNetWatchdogLogs())
 	mux.HandleFunc("/api/netwatchdog/toggle", apiNetWatchdogToggle())
 	mux.HandleFunc("/api/netwatchdog/config", apiNetWatchdogConfig())
 

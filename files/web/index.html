@@ -1386,6 +1386,10 @@
                title="IPv6 探测目标地址">
         <button class="act" id="btnWatchdogSave" title="保存看门狗 Ping 频率和地址（写回 config.toml，运行中立即生效）">保存</button>
       </div>
+      <details id="watchdogLogsBox" style="margin-top:10px">
+        <summary class="muted">最近看门狗日志 <span id="watchdogLogsMeta">（点击展开）</span></summary>
+        <pre id="watchdogLogs" style="margin-top:8px;max-height:260px">（未加载）</pre>
+      </details>
       <p class="muted" style="margin:12px 0 0">
         看门狗在 Linux + OpenWrt 上生效。配置写回 <code>config.toml</code> 的 <code>[net] net_watchdog</code> /
         <code>net_watchdog_interval</code> / <code>net_watchdog_target_v4</code> / <code>net_watchdog_target_v6</code>，重启不丢；
@@ -6562,6 +6566,50 @@ async function applyDialEnable(on) {
    POST /api/netwatchdog/config 改 ping 频率与 IPv4/IPv6 地址（写回 config.toml，运行中立即生效）。 */
 let watchdogState = null;
 let watchdogDirty = false;
+const WATCHDOG_LOG_MAX = 50;
+let watchdogLogLines = [];
+const isWatchdogLogLine = l => typeof l === 'string' && l.includes('"msg":"net watchdog:');
+
+function renderWatchdogLogs() {
+  const el = $('#watchdogLogs'), meta = $('#watchdogLogsMeta');
+  if (!el) return;
+  if (!watchdogLogLines.length) {
+    el.textContent = '暂无看门狗日志';
+  } else {
+    el.innerHTML = watchdogLogLines.slice().reverse().map(l => logLineHTML(l)).join('\n');
+  }
+  if (meta) meta.textContent = watchdogLogLines.length ? `（最近 ${watchdogLogLines.length} 条）` : '（暂无日志）';
+}
+
+async function loadWatchdogLogs() {
+  const el = $('#watchdogLogs'), meta = $('#watchdogLogsMeta');
+  if (meta) meta.textContent = '（加载中…）';
+  try {
+    const r = await api('/api/netwatchdog/logs?lines=' + WATCHDOG_LOG_MAX);
+    watchdogLogLines = (r.lines || []).filter(isWatchdogLogLine).slice(-WATCHDOG_LOG_MAX);
+    renderWatchdogLogs();
+  } catch (err) {
+    if (el) el.textContent = '加载看门狗日志失败：' + err.message;
+    if (meta) meta.textContent = '（加载失败）';
+  }
+}
+
+function onWatchdogLogsPush(d) {
+  if (!d || !Array.isArray(d.lines) || activeTab() !== 'dial') return;
+  const box = $('#watchdogLogsBox');
+  if (!box || !box.open) return;
+  const fresh = d.lines.filter(isWatchdogLogLine);
+  if (!fresh.length) return;
+  watchdogLogLines = watchdogLogLines.concat(fresh).slice(-WATCHDOG_LOG_MAX);
+  renderWatchdogLogs();
+}
+
+const watchdogLogsBox = $('#watchdogLogsBox');
+if (watchdogLogsBox) {
+  watchdogLogsBox.addEventListener('toggle', () => {
+    if (watchdogLogsBox.open) loadWatchdogLogs();
+  });
+}
 
 function renderNetWatchdog(d) {
   if (!d) return;
@@ -8921,7 +8969,10 @@ function handlePush(m) {
     // 别的页面清空了流水：本页跟着清（否则会挂着已经删掉的记录）
     case 'changes_clear': onChangesCleared(); break;
     // 运行日志：后端 tail 到新行就推过来（无需轮询）
-    case 'logs': onLogsPush(m.data); break;
+    case 'logs':
+      onLogsPush(m.data);
+      onWatchdogLogsPush(m.data);
+      break;
   }
 }
 

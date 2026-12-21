@@ -1,8 +1,11 @@
 package kernel
 
 import (
+	"modemd/module/config"
 	"modemd/module/httpx"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"go.uber.org/zap"
 )
@@ -10,12 +13,44 @@ import (
 // ====================== 上行看门狗 API ======================
 //
 //	GET  /api/netwatchdog          配置 + 运行状态
+//	GET  /api/netwatchdog/logs?lines=50  最近看门狗日志（从 daemon 日志尾部过滤）
 //	POST /api/netwatchdog/toggle   {"on":true|false}  启动 / 停止（写回 [net] net_watchdog）
 //	POST /api/netwatchdog/config   {"interval_sec":5,"target_v4":"223.5.5.5","target_v6":"2400:3200::1"}
 
 func apiNetWatchdog() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 0, NetWatchdogStatus(), "ok")
+	}
+}
+
+// apiNetWatchdogLogs GET /api/netwatchdog/logs?lines=50
+// 只返回日志尾部里 msg 以 "net watchdog:" 开头的行（保持原日志顺序）。
+func apiNetWatchdogLogs() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		lines := 50
+		if v := r.URL.Query().Get("lines"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				httpx.WriteJSON(w, -1, nil, "lines 必须是正整数")
+				return
+			}
+			lines = n
+		}
+		if lines > 500 {
+			lines = 500
+		}
+		rows, err := config.TailFileFilter(config.Cfg.Server.LogFile, lines, func(line string) bool {
+			return strings.Contains(line, `"msg":"net watchdog:`)
+		})
+		if err != nil {
+			httpx.WriteJSON(w, -1, nil, err.Error())
+			return
+		}
+		httpx.WriteJSON(w, 0, map[string]any{
+			"file":  config.Cfg.Server.LogFile,
+			"lines": rows,
+			"count": len(rows),
+		}, "ok")
 	}
 }
 

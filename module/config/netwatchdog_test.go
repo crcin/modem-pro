@@ -67,3 +67,33 @@ func TestSetNetWatchdogConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestTailFileFilter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "modemd.log")
+	lines := []string{
+		`{"msg":"signal update"}`,
+		`{"msg":"net watchdog: started","every":5}`,
+		`{"msg":"signal update"}`,
+		`{"msg":"net watchdog: uplink ok","iface":"eth1"}`,
+		`{"msg":"other"}`,
+		`{"msg":"net watchdog: uplink DOWN","iface":"eth1"}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keep := func(s string) bool { return strings.Contains(s, `"msg":"net watchdog:`) }
+	got, err := TailFileFilter(path, 2, keep)
+	if err != nil {
+		t.Fatalf("TailFileFilter error: %v", err)
+	}
+	if len(got) != 2 || got[0] != lines[3] || got[1] != lines[5] {
+		t.Fatalf("TailFileFilter = %#v, want 后两条看门狗日志", got)
+	}
+	all, err := TailFile(path, 2)
+	if err != nil {
+		t.Fatalf("TailFile error: %v", err)
+	}
+	if len(all) != 2 || all[0] != lines[4] || all[1] != lines[5] {
+		t.Fatalf("TailFile = %#v, want 最后两行原文", all)
+	}
+}
