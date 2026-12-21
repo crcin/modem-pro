@@ -1386,8 +1386,8 @@
                title="IPv6 探测目标地址">
         <button class="act" id="btnWatchdogSave" title="保存看门狗 Ping 频率和地址（写回 config.toml，运行中立即生效）">保存</button>
       </div>
-      <details id="watchdogLogsBox" style="margin-top:10px">
-        <summary class="muted">最近看门狗日志 <span id="watchdogLogsMeta">（点击展开）</span></summary>
+      <details id="watchdogLogsBox" open style="margin-top:10px">
+        <summary class="muted">最近看门狗日志 <span id="watchdogLogsMeta">（加载中…）</span></summary>
         <pre id="watchdogLogs" style="margin-top:8px;max-height:260px">（未加载）</pre>
       </details>
       <p class="muted" style="margin:12px 0 0">
@@ -5277,6 +5277,7 @@ function loadTabData(name) {
       dialPrefill().catch(() => {});   // 用模组里配好的上下文把 CID/APN 填成默认值
       loadHostNic(false).catch(() => {}); // 主机网卡面板已下线（loadHostNic 内部直接返回，不请求接口）
       loadNetWatchdog().catch(() => {});  // 上行看门狗：状态 + Ping 频率/地址
+      if (!$('#watchdogLogsBox') || $('#watchdogLogsBox').open) loadWatchdogLogs();
       break;
     case 'changes':
       loadChanges().catch(() => {});
@@ -6657,6 +6658,7 @@ async function postNetWatchdog(path, body, okMsg, resetDirty) {
     const st = await post(path, body);
     if (resetDirty) watchdogDirty = false;
     renderNetWatchdog(st);
+    if (watchdogLogsBox && watchdogLogsBox.open) loadWatchdogLogs();
     toast(okMsg);
   } catch (err) {
     toast(err.message, true);
@@ -8859,6 +8861,14 @@ setInterval(() => {
   const tab = activeTab();
   // 日志：推送在跑就不轮询（后端每秒 tail 一次推新行）；推送关了/没连上才退回轮询
   if (tab === 'logs' && !(wsLive && ws && ws.readyState === 1)) loadLogs(true).catch(() => {});
+  // 看门狗日志：展开时自动跟随；推送正常每 60 秒兜底校准一次，推送断了每 5 秒轮询
+  if (tab === 'dial') {
+    const box = $('#watchdogLogsBox');
+    if (box && box.open) {
+      if (!(wsLive && ws && ws.readyState === 1)) loadWatchdogLogs();
+      else if (slowTick % 12 === 0) loadWatchdogLogs();
+    }
+  }
   // 5 秒就地重算「已保持多久」（纯本地计算，不动接口、不重画表格）
   if (tab === 'changes') tickHeld();
   // 60 秒重读一次 SIM/温度/时钟（受 STATUS_TTL_MS 限制，不会反复读）
