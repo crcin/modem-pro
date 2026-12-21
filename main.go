@@ -115,6 +115,11 @@ func main() {
 	if kernel.AutoWANEnabled() {
 		go kernel.AutoWANLoop(mgr, config.Cfg.Net.AutoWANInterval)
 	}
+	// 上行连通性看门狗（Linux + OpenWrt）：每 5 秒经模组数据网卡 ping IPv4/IPv6，
+	// 连续失败阈值后调用模组自己的拨号逻辑「先断后连」重拨（不重启模组）。
+	if kernel.NetWatchdogEnabled() {
+		go kernel.NetWatchdogLoop(mgr, config.Cfg.Net.NetWatchdogInterval)
+	}
 	// 波动记录的连续采样（默认关闭）：只在前端没连推送时跑，
 	// 有人看的时候由推送循环顺便记录，不重复占串口。
 	if config.Cfg.Server.ChangeInterval > 0 {

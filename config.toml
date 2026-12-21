@@ -92,6 +92,19 @@ auto_wan = true
 # （AT+CGCONTRDP 的 DNS 同一 IP 下会缓存 10 分钟）；调大（如 "60s"）
 # 可进一步减少 AT 查询，代价是模组重拨换 IP 后最多多等这么久才更新网卡配置。
 auto_wan_interval = "30s"
+# 上行连通性看门狗（内建自动重拨，不再需要外置脚本）：
+#   每 net_watchdog_interval 经模组数据网卡 ping IPv4/IPv6；连续
+#   net_watchdog_fail_threshold 轮都失败 ⇒ 判定断网，调用 modemd 自己的拨号逻辑
+#   先断后连（reconnect=true，不重启模组）；断网期间最多每 net_watchdog_redial_cooldown
+#   重拨一次；恢复后日志记录断网时长。只在 Linux + OpenWrt 生效。
+net_watchdog = true
+net_watchdog_interval = "5s"
+net_watchdog_fail_threshold = 2
+net_watchdog_redial_cooldown = "60s"
+net_watchdog_target_v4 = "223.5.5.5"
+net_watchdog_target_v6 = "2400:3200::1"
+# 探测网卡：留空 = 自动从模组数据网卡取（FM350 这类 ECM/RNDIS 模组通常是 eth1）。
+net_watchdog_iface = ""
 # 接口模式（[net] wan_mode，2026-10-13 新增）。三种取值：
 #   "modem_pro"（**默认**）—— 只用一张接口（proto=modem_pro），IPv4+IPv6 都在它上面。
 #                           IPv6 前缀自动跟随上联（RFC 7278），不用 modemd 再写 ip6prefix。

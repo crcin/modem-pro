@@ -1,0 +1,351 @@
+//go:build !windows
+
+package kernel
+
+// ====================== 上行连通性看门狗（内建自动重拨） ======================
+//
+// 从 openwrt 外置脚本 /usr/lib/modem-netwatch.sh 迁进 modemd：
+//   · 每 NetWatchdogInterval（默认 5 秒）经模组数据网卡 ping IPv4 / IPv6 各一次；
+//   · 两者都失败连续 NetWatchdogFailThreshold（默认 2）轮 ⇒ 判定断网；
+//   · 断网后调用 modemd 自己的拨号逻辑（mod.Dial，Reconnect=true = 先断后连），
+//     不碰模组硬件、不重启模组；
+//   · 断网期间两次重拨至少间隔 NetWatchdogRedialCooldown（默认 60 秒）；
+//   · 恢复后记录断网时长。
+//
+// 只在 Linux + OpenWrt 上生效（NetWatchdogEnabled）；Windows 是空实现。
+
+import (
+	"context"
+	"modemd/module/config"
+	"modemd/module/dial"
+	"modemd/module/hostnic"
+	"net"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+const (
+	defaultNetWatchdogInterval       = 5 * time.Second
+	defaultNetWatchdogFailThreshold  = 2
+	defaultNetWatchdogRedialCooldown = 60 * time.Second
+	defaultNetWatchdogTargetV4       = "223.5.5.5"
+	defaultNetWatchdogTargetV6       = "2400:3200::1"
+	netWatchdogPingTimeout           = 2 * time.Second
+)
+
+// NetWatchdogEnabled 看门狗要不要跑：配置开着 + Linux + OpenWrt。
+func NetWatchdogEnabled() bool {
+	return config.Cfg.Net.NetWatchdog && runtime.GOOS == "linux" && hostnic.IsOpenWrt()
+}
+
+// NetWatchdogLoop 上行看门狗周期循环（由 main 起一个 goroutine）。
+func NetWatchdogLoop(mgr *ModemManager, every time.Duration) {
+	cfg := config.Cfg.Net
+	if every <= 0 {
+		every = defaultNetWatchdogInterval
+	}
+	threshold := cfg.NetWatchdogFailThreshold
+	if threshold <= 0 {
+		threshold = defaultNetWatchdogFailThreshold
+	}
+	cooldown := cfg.NetWatchdogRedialCooldown
+	if cooldown <= 0 {
+		cooldown = defaultNetWatchdogRedialCooldown
+	}
+	target4 := strings.TrimSpace(cfg.NetWatchdogTargetV4)
+	if target4 == "" {
+		target4 = defaultNetWatchdogTargetV4
+	}
+	target6 := strings.TrimSpace(cfg.NetWatchdogTargetV6)
+	if target6 == "" {
+		target6 = defaultNetWatchdogTargetV6
+	}
+
+	w := &netWatchdog{
+		interval:  every,
+		threshold: threshold,
+		cooldown:  cooldown,
+		target4:   target4,
+		target6:   target6,
+	}
+	logger.Info("net watchdog: started",
+		zap.Duration("every", every), zap.Int("threshold", threshold),
+		zap.Duration("redial_cooldown", cooldown),
+		zap.String("target_v4", target4), zap.String("target_v6", target6),
+		zap.String("iface", strings.TrimSpace(cfg.NetWatchdogIface)))
+
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for range t.C {
+		w.tick(mgr)
+	}
+}
+
+type netWatchdog struct {
+	interval  time.Duration
+	threshold int
+	cooldown  time.Duration
+	target4   string
+	target6   string
+
+	failStreak    int
+	downSince     time.Time
+	lastRedial    time.Time
+	lastIface     string
+	lastHeartbeat time.Time
+	waitingLog    bool
+	redialingFlg  atomic.Bool
+}
+
+// 可注入函数（单测用；生产走真实实现）
+var (
+	netWatchdogTargetFn = watchdogTarget
+	netWatchdogProbeFn  = watchdogProbe
+	netWatchdogDialFn   = func(mod *Modem, req dial.DialRequest) (*dial.DialState, error) {
+		return mod.Dial(req)
+	}
+)
+
+func (w *netWatchdog) tick(mgr *ModemManager) {
+	now := time.Now()
+	mod, iface := netWatchdogTargetFn(mgr)
+	if iface == "" {
+		if !w.waitingLog {
+			logger.Info("net watchdog: waiting for modem data interface")
+			w.waitingLog = true
+		}
+		return
+	}
+	w.waitingLog = false
+	if w.lastIface != "" && w.lastIface != iface {
+		logger.Info("net watchdog: data interface changed",
+			zap.String("from", w.lastIface), zap.String("to", iface))
+		w.failStreak = 0
+	}
+	w.lastIface = iface
+
+	ok4, ok6 := netWatchdogProbeFn(iface, w.target4, w.target6)
+	if ok4 || ok6 {
+		if !w.downSince.IsZero() {
+			downFor := now.Sub(w.downSince)
+			logger.Info("net watchdog: uplink UP",
+				zap.String("iface", iface), zap.Bool("v4", ok4), zap.Bool("v6", ok6),
+				zap.Duration("down_for", downFor.Round(time.Second)),
+				zap.Int64("down_seconds", int64(downFor.Seconds())))
+			w.downSince = time.Time{}
+			w.lastHeartbeat = now
+		}
+		w.failStreak = 0
+		w.lastRedial = time.Time{}
+		if w.lastHeartbeat.IsZero() || now.Sub(w.lastHeartbeat) >= time.Minute {
+			logger.Info("net watchdog: uplink ok",
+				zap.String("iface", iface), zap.Bool("v4", ok4), zap.Bool("v6", ok6))
+			w.lastHeartbeat = now
+		}
+		return
+	}
+
+	w.failStreak++
+	if w.failStreak < w.threshold {
+		return
+	}
+	if w.downSince.IsZero() {
+		w.downSince = now
+		logger.Warn("net watchdog: uplink DOWN",
+			zap.String("iface", iface), zap.Bool("v4", ok4), zap.Bool("v6", ok6),
+			zap.Int("consecutive_fail", w.failStreak), zap.Int("threshold", w.threshold),
+			zap.Duration("interval", w.interval))
+	}
+	if !w.lastRedial.IsZero() && now.Sub(w.lastRedial) < w.cooldown {
+		return
+	}
+	w.lastRedial = now
+	w.startRedial(mod, iface)
+}
+
+// watchdogTarget 找要盯的模组与数据网卡。
+// 配了 net_watchdog_iface 就优先用它；否则按 USB 拓扑从模组数据网卡自动取
+// （FM350 这类 ECM/RNDIS 模组通常是 eth1），取不到再退回拨号状态里记的 HostIface。
+func watchdogTarget(mgr *ModemManager) (*Modem, string) {
+	want := strings.TrimSpace(config.Cfg.Net.NetWatchdogIface)
+	if mgr == nil {
+		return nil, want
+	}
+	var fallback *Modem
+	var fallbackIface string
+	for _, mod := range mgr.listModems() {
+		if mod == nil || !mod.isRunningNow() {
+			continue
+		}
+		if fallback == nil {
+			fallback = mod
+		}
+		if dataDev, _, err := pickModemNetdev(mod); err == nil && dataDev != "" {
+			if fallbackIface == "" {
+				fallbackIface = dataDev
+			}
+			if want == "" || want == dataDev {
+				return mod, dataDev
+			}
+		}
+		if st := mod.DialStatus(); st != nil {
+			host := strings.TrimSpace(st.HostIface)
+			if host != "" {
+				if fallbackIface == "" {
+					fallbackIface = host
+				}
+				if want == "" || want == host {
+					return mod, host
+				}
+			}
+		}
+	}
+	if want != "" {
+		return fallback, want
+	}
+	return fallback, fallbackIface
+}
+
+// watchdogProbe 经指定网卡并发探测 IPv4 / IPv6，任一成功即算在线。
+func watchdogProbe(iface, target4, target6 string) (bool, bool) {
+	if _, err := net.InterfaceByName(iface); err != nil {
+		return false, false
+	}
+	var ok4, ok6 bool
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ok4 = watchdogPing(iface, target4, false)
+	}()
+	go func() {
+		defer wg.Done()
+		ok6 = watchdogPing(iface, target6, true)
+	}()
+	wg.Wait()
+	return ok4, ok6
+}
+
+func watchdogPing(iface, target string, v6 bool) bool {
+	if iface == "" || target == "" {
+		return false
+	}
+	args := make([]string, 0, 8)
+	if v6 {
+		args = append(args, "-6")
+	}
+	args = append(args, "-c", "1", "-W", "1", "-I", iface, target)
+	ctx, cancel := context.WithTimeout(context.Background(), netWatchdogPingTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "ping", args...).Run() == nil
+}
+
+func (w *netWatchdog) startRedial(mod *Modem, iface string) {
+	if !w.redialingFlg.CompareAndSwap(false, true) {
+		logger.Warn("net watchdog: redial skipped (previous redial still running)",
+			zap.String("iface", iface))
+		return
+	}
+	go func() {
+		defer w.redialingFlg.Store(false)
+		w.redial(mod, iface)
+	}()
+}
+
+func (w *netWatchdog) redial(mod *Modem, iface string) {
+	if !config.DialEnabled() {
+		logger.Warn("net watchdog: redial skipped (dial disabled)", zap.String("iface", iface))
+		return
+	}
+	if mod == nil || !mod.isRunningNow() {
+		logger.Warn("net watchdog: redial skipped (no running modem)", zap.String("iface", iface))
+		return
+	}
+	if mod.AirplaneOn() {
+		logger.Warn("net watchdog: redial skipped (airplane mode)", zap.Int("modem", mod.ID))
+		return
+	}
+	if why := RoamBlockReason(mod); why != "" {
+		logger.Warn("net watchdog: redial skipped (roaming blocked)",
+			zap.Int("modem", mod.ID), zap.String("reason", why))
+		return
+	}
+	if dialInProgress(mod) {
+		logger.Warn("net watchdog: redial skipped (dial in progress)", zap.Int("modem", mod.ID))
+		return
+	}
+	st := mod.DialStatus()
+	if st != nil && st.State == dial.DialDialing {
+		logger.Warn("net watchdog: redial skipped (state dialing)", zap.Int("modem", mod.ID))
+		return
+	}
+	if st != nil && st.ManualStop {
+		logger.Warn("net watchdog: redial skipped (manual disconnect)", zap.Int("modem", mod.ID))
+		return
+	}
+	req := watchdogDialRequest(mod, st)
+	state := ""
+	if st != nil {
+		state = st.State
+	}
+	logger.Info("net watchdog: redial triggered",
+		zap.Int("modem", mod.ID), zap.String("iface", iface),
+		zap.String("state", state), zap.Int("cid", req.CID),
+		zap.String("apn", req.APN), zap.String("pdp_type", req.PDPType))
+
+	newSt, err := netWatchdogDialFn(mod, req)
+	if err != nil {
+		logger.Warn("net watchdog: redial failed",
+			zap.Int("modem", mod.ID), zap.Int("cid", req.CID), zap.Error(err))
+		return
+	}
+	state, ipv4 := "", ""
+	if newSt != nil {
+		state, ipv4 = newSt.State, newSt.IPv4
+	}
+	logger.Info("net watchdog: redial ok",
+		zap.Int("modem", mod.ID), zap.Int("cid", req.CID),
+		zap.String("state", state), zap.String("ipv4", ipv4))
+}
+
+// watchdogDialRequest 复用当前拨号状态（或上次成功记录）构造「先断后连」请求。
+func watchdogDialRequest(mod *Modem, st *dial.DialState) dial.DialRequest {
+	cid, apn, pdp := 0, "", ""
+	if st != nil {
+		cid = st.CID
+		apn = strings.TrimSpace(st.APN)
+		pdp = strings.TrimSpace(st.PDPType)
+	}
+	if mod != nil {
+		prof := preferredDialProfile(mod.ID)
+		if prof.IMEI != "" && mod.IMEI != "" && prof.IMEI != mod.IMEI {
+			prof = dialProfile{}
+		}
+		if cid <= 0 {
+			cid = prof.CID
+		}
+		if apn == "" {
+			apn = strings.TrimSpace(prof.APN)
+		}
+		if pdp == "" {
+			pdp = strings.TrimSpace(prof.PDPType)
+		}
+	}
+	if cid <= 0 {
+		cid = DefaultDataCID
+	}
+	if apn != "" && !ValidAPN(apn) {
+		apn = ""
+	}
+	pdp = strings.ToUpper(pdp)
+	if pdp != "" && !ValidPDPType(pdp) {
+		pdp = ""
+	}
+	return dial.DialRequest{CID: cid, APN: apn, PDPType: pdp, Reconnect: true}
+}

@@ -248,6 +248,23 @@ type Config struct {
 		// AllowRoamingSet 配置文件里**是否显式写过** allow_roaming（运行时填，不参与 toml）。
 		// 有它才能区分「没写（= 默认允许）」与「显式写 false」—— 见 AllowRoaming()。
 		AllowRoamingSet bool `toml:"-"`
+		// NetWatchdog 上行连通性看门狗总开关（默认 false；只在 Linux + OpenWrt 生效）。
+		// 开启后每 NetWatchdogInterval 经模组数据网卡探测 IPv4/IPv6，连续失败
+		// NetWatchdogFailThreshold 轮判定断网，调用 modemd 自己的拨号逻辑「先断后连」重拨
+		// （不重启模组），断网期间最多每 NetWatchdogRedialCooldown 重拨一次。
+		NetWatchdog bool `toml:"net_watchdog"`
+		// NetWatchdogInterval 探测间隔（默认 5s）。
+		NetWatchdogInterval time.Duration `toml:"net_watchdog_interval"`
+		// NetWatchdogFailThreshold 连续失败多少轮判定断网（默认 2）。
+		NetWatchdogFailThreshold int `toml:"net_watchdog_fail_threshold"`
+		// NetWatchdogRedialCooldown 断网期间两次自动重拨的最小间隔（默认 60s）。
+		NetWatchdogRedialCooldown time.Duration `toml:"net_watchdog_redial_cooldown"`
+		// NetWatchdogTargetV4 探测用 IPv4 目标（默认 223.5.5.5）。
+		NetWatchdogTargetV4 string `toml:"net_watchdog_target_v4"`
+		// NetWatchdogTargetV6 探测用 IPv6 目标（默认 2400:3200::1）。
+		NetWatchdogTargetV6 string `toml:"net_watchdog_target_v6"`
+		// NetWatchdogIface 探测网卡（留空 = 自动从模组数据网卡取）。
+		NetWatchdogIface string `toml:"net_watchdog_iface"`
 	} `toml:"net"`
 	// Dial 拨号行为开关（见 dial_engine.go / pdp_ims.go）。
 	Dial struct {
@@ -495,6 +512,22 @@ func Load() error {
 	Cfg.Net.AllowRoamingSet = md.IsDefined("net", "allow_roaming")
 	if !Cfg.Net.AllowRoamingSet {
 		Cfg.Net.AllowRoaming = true
+	}
+	// 上行看门狗：开关默认关（要显式开）；周期/阈值/冷却/目标给默认值。
+	if Cfg.Net.NetWatchdogInterval <= 0 {
+		Cfg.Net.NetWatchdogInterval = 5 * time.Second
+	}
+	if Cfg.Net.NetWatchdogFailThreshold <= 0 {
+		Cfg.Net.NetWatchdogFailThreshold = 2
+	}
+	if Cfg.Net.NetWatchdogRedialCooldown <= 0 {
+		Cfg.Net.NetWatchdogRedialCooldown = 60 * time.Second
+	}
+	if strings.TrimSpace(Cfg.Net.NetWatchdogTargetV4) == "" {
+		Cfg.Net.NetWatchdogTargetV4 = "223.5.5.5"
+	}
+	if strings.TrimSpace(Cfg.Net.NetWatchdogTargetV6) == "" {
+		Cfg.Net.NetWatchdogTargetV6 = "2400:3200::1"
 	}
 	// 拨号时顺带激活 IMS 上下文：不写也算开（用户要求「APN 要自动激活对应的 PDP 和 ims」）。
 	Cfg.Dial.ActivateIMSSet = md.IsDefined("dial", "activate_ims")
