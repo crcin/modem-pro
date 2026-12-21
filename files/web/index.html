@@ -1376,7 +1376,7 @@
             <b>自动拨号按运营商匹配 APN</b>：一个运营商可配多个 APN，按列表从左到右逐个尝试直到拨通。
             <br>• 左侧填 <b>PLMN</b>（MCC+MNC，5~6 位数字，如中国电信 <code>46011</code>）；
             <br>• 右侧填 APN 列表，用英文逗号分隔（如 <code>ctnet, ctiot, ctwap</code>）；
-            <br>• 当前 SIM 归属运营商命中表项时按列表顺序尝试；上次成功的 APN 仍在列表里则优先沿用；
+            <br>• 当前 SIM 归属运营商命中表项时按列表顺序尝试；第一个 APN 会作为手动拨号框的默认 APN（手动改过则不覆盖）；
             <br>• 表里没有当前运营商时沿用原有逻辑（模组已有上下文 / 上次成功的 APN）；手动「拨号」填的 APN 仍优先。
           </span>
         </span></h3>
@@ -6417,6 +6417,30 @@ $('#btnGotoDial').onclick = () => showTab('dial');
    本页只管发请求 + 把状态与步骤摆清楚；主机侧的命令由后端在「主机侧还要做」里给出。 */
 const dialCache = {};
 let dialPrefilled = null;
+let dialAutoApn = ''; // 最近一次自动填入的 APN（用户手动改过后保存映射表不再覆盖）
+
+// 写入手动拨号 APN 默认值：输入框为空，或仍等于上次自动填入的值时才更新。
+function setDialAutoAPN(val) {
+  const el = $('#dialApn');
+  if (!el || !val) return;
+  const cur = (el.value || '').trim();
+  if (!cur || cur === dialAutoApn) {
+    el.value = val;
+    dialAutoApn = val;
+  }
+}
+
+// 当前 SIM 归属运营商在 [apn.operators] 里的第一个 APN（没有返回空串）。
+async function mappedDefaultAPN() {
+  try {
+    const d = await api('/api/apn/operators');
+    const plmn = d && d.current_plmn;
+    const row = ((d && d.operators) || []).find(o => o.plmn === plmn);
+    return (row && row.apns && row.apns[0]) || '';
+  } catch {
+    return '';
+  }
+}
 
 async function loadDial(force) {
   if (curId === null || curId === undefined) return;
@@ -6425,17 +6449,18 @@ async function loadDial(force) {
   renderDial();
 }
 
-/* 用模组里已配好的上下文把 CID / APN / PDP 类型填成默认值。
+/* 用模组里已配好的上下文把 CID / PDP 类型填成默认值；APN 优先取当前运营商映射表第一个。
    只在进页面时填一次（dialPrefilled 记住是哪个模组），不覆盖用户正在输入的内容。
-   ① 后端记得的上次拨号最准（同一次进程内，即使该 cid 已被固件从配置列表里抹掉）；
-   ② 否则用模组当前配置的上下文，优先「已激活的非内部上下文」。 */
+   ① CID 取上次拨号状态；没有再用模组当前配置的上下文，优先「已激活的非内部上下文」；
+   ② APN 默认：当前运营商映射表第一个 → 上次拨号/模组上下文 APN 兜底。 */
 async function dialPrefill() {
   if (curId === null || curId === undefined || dialPrefilled === curId) return;
+  const mappedFirst = await mappedDefaultAPN();
   const last = (dialCache[curId] || {}).state;
   if (last && last.cid > 0) {
     dialPrefilled = curId;
     $('#dialCid').value = last.cid;
-    if (!$('#dialApn').value && last.apn) $('#dialApn').value = last.apn;
+    if (!$('#dialApn').value) setDialAutoAPN(mappedFirst || last.apn || '');
     return;
   }
   let st = paramsCache[curId];
@@ -6451,7 +6476,7 @@ async function dialPrefill() {
   }
   $('#dialCid').value = pick.cid;
   if (['IP', 'IPV6', 'IPV4V6'].includes(pick.pdp_type)) $('#dialPdpType').value = pick.pdp_type;
-  if (!$('#dialApn').value) $('#dialApn').value = pick.apn || st.apn || '';
+  if (!$('#dialApn').value) setDialAutoAPN(mappedFirst || pick.apn || st.apn || '');
 }
 
 function renderDial() {
@@ -6664,8 +6689,10 @@ function renderAPNMap(d) {
   if (!ops.length) addAPNMapRow('', '');
   if (hint) {
     const cur = d && d.current_plmn ? `当前 SIM 归属 PLMN：${d.current_plmn}。` : '';
-    hint.textContent = `${cur}共 ${ops.length} 个运营商；一个运营商可填多个 APN，按从左到右顺序尝试。`;
+    hint.textContent = `${cur}共 ${ops.length} 个运营商；一个运营商可填多个 APN，按从左到右顺序尝试；第一个 APN 会作为手动拨号默认值。`;
   }
+  const curRow = ops.find(op => op.plmn === (d && d.current_plmn));
+  if (curRow && curRow.apns && curRow.apns.length) setDialAutoAPN(curRow.apns[0]);
 }
 
 async function loadAPNMap() {
