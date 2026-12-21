@@ -88,10 +88,10 @@ hotswap_reset = false
 # 默认 true；只在 Linux/OpenWrt 上真正动手，Windows / 桌面 Linux 上是空操作。
 # ⚠️ 同名接口已存在就**不动它**（手工配置优先），只在真没有时才建。
 auto_wan = true
-# 自动组网循环间隔（默认 "30s"）。每轮只查一次 AT+CGPADDR 对齐静态地址
+# 自动组网循环间隔（默认 "10s"）。每轮只查一次 AT+CGPADDR 对齐静态地址
 # （AT+CGCONTRDP 的 DNS 同一 IP 下会缓存 10 分钟）；调大（如 "60s"）
 # 可进一步减少 AT 查询，代价是模组重拨换 IP 后最多多等这么久才更新网卡配置。
-auto_wan_interval = "30s"
+auto_wan_interval = "10s"
 # 上行连通性看门狗（内建自动重拨，不再需要外置脚本）：
 #   每 net_watchdog_interval 经模组数据网卡 ping IPv4/IPv6；连续
 #   net_watchdog_fail_threshold 轮都失败 ⇒ 判定断网，调用 modemd 自己的拨号逻辑
