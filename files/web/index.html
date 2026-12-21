@@ -742,6 +742,11 @@
   /* 键值网格：列宽要放得下"标签 + 值"一行（如 本机 IP 10.149.102.75、累计上行 301.5 KB）。
      之前 minmax(112px) 太窄，值会被折行（甚至把数字断开），看起来像标签和值不在同一行。 */
   .tile-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 168px), 1fr)); gap: 5px 14px; }
+  /* 基站扫描/CA 卡片里的信号值：按信号等级着色（RSRP/RSRQ/RSSI/SINR） */
+  .tile-kv .sig-ok { color: var(--ok); font-weight: 600; }
+  .tile-kv .sig-mid { color: var(--brand); font-weight: 600; }
+  .tile-kv .sig-low { color: var(--warn); font-weight: 600; }
+  .tile-kv .sig-bad { color: var(--err); font-weight: 600; }
   .tile-kv > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
   .tile-kv b { color: var(--muted); font-weight: 400; white-space: nowrap; font-size: var(--fs-hint); }
   .tile-kv span { font-family: var(--mono); overflow-wrap: anywhere; min-width: 0; }
@@ -3820,6 +3825,16 @@ function renderCurNet(t) {
 /* ---------- 基站 ---------- */
 /* 小区用「卡片 + 键值网格」渲染而不是 11 列表格：窄屏下表格会被挤到不可读，
    卡片是流式布局；宽屏下 .tile-kv 用 auto-fill 自动排成多列。 */
+// 信号字段：带单位 + 按等级着色（与首页「信号」卡片同一套 rsrpLevel/rsrqLevel/sinrLevel）；
+// 0 / 超范围 = 模组未上报，显示 '-'（例如 FM350 邻区只报 RSRQ、不报 RSRP）。
+function sigField(label, v, unit, levelFn, lo, hi) {
+  const valid = typeof v === 'number' && Number.isFinite(v) && v !== 0 && v >= lo && v <= hi;
+  if (!valid) return `<div><b>${label}</b><span>-</span></div>`;
+  const lv = levelFn(v);
+  const cls = lv >= 4 ? 'sig-ok' : lv === 3 ? 'sig-mid' : lv === 2 ? 'sig-low' : 'sig-bad';
+  return `<div><b>${label}</b><span class="${cls}">${esc(v)} ${unit}</span></div>`;
+}
+
 function cellCards(cells) {
   if (!cells || !cells.length) return '<span class="muted">无数据</span>';
   const field = (k, v) => `<div><b>${k}</b><span${vTxt(v)}>${esc(dash(v))}</span></div>`;
@@ -3843,8 +3858,10 @@ function cellCards(cells) {
       </div>
       <div class="tile-kv">
         ${field('频点', c.earfcn)}${field('PCI', c.pcid)}
-        ${field('RSRP', c.rsrp)}${field('RSRQ', c.rsrq)}
-        ${field('RSSI', c.rssi)}${field('SINR', c.sinr)}
+        ${sigField('RSRP', c.rsrp, 'dBm', rsrpLevel, -156, -44)}
+        ${sigField('RSRQ', c.rsrq, 'dB', rsrqLevel, -43, 20)}
+        ${sigField('RSSI', c.rssi, 'dBm', rsrpLevel, -156, -20)}
+        ${sigField('SINR', c.sinr, 'dB', sinrLevel, -23, 40)}
         ${field('小区 ID', c.cell_id)}
       </div>
     </div>`;
@@ -3866,8 +3883,11 @@ function caTiles(cc) {
         <span class="push-r muted">${esc(c.band_text || '')}</span>
       </div>
       <div class="tile-kv">
-        ${field('频点', c.earfcn)}${field('带宽', c.bandwidth)}${field('PCI', c.pcid)}
-        ${field('RSRP', c.rsrp)}${field('RSRQ', c.rsrq)}${field('RSSI', c.rssi)}${field('SINR', c.sinr)}
+        ${field('频点', c.earfcn)}${field('带宽', c.bandwidth ? c.bandwidth + ' MHz' : '')}${field('PCI', c.pcid)}
+        ${sigField('RSRP', c.rsrp, 'dBm', rsrpLevel, -156, -44)}
+        ${sigField('RSRQ', c.rsrq, 'dB', rsrqLevel, -43, 20)}
+        ${sigField('RSSI', c.rssi, 'dBm', rsrpLevel, -156, -20)}
+        ${sigField('SINR', c.sinr, 'dB', sinrLevel, -23, 40)}
       </div>
     </div>`;
   }).join('') + '</div>';
