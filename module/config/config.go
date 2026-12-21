@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -587,6 +589,8 @@ func normalizePLMN(s string) string {
 	return b.String()
 }
 
+var apnOpsMu sync.RWMutex
+
 // OperatorAPNs 返回 [apn.operators] 里某运营商（MCC+MNC，如 "46011"）配置的 APN 列表。
 // 返回副本；未配置返回 nil。
 func OperatorAPNs(plmn string) []string {
@@ -594,6 +598,8 @@ func OperatorAPNs(plmn string) []string {
 	if want == "" {
 		return nil
 	}
+	apnOpsMu.RLock()
+	defer apnOpsMu.RUnlock()
 	if list, ok := Cfg.APN.Operators[want]; ok {
 		return append([]string(nil), list...)
 	}
@@ -603,6 +609,194 @@ func OperatorAPNs(plmn string) []string {
 			return append([]string(nil), list...)
 		}
 	}
+	return nil
+}
+
+// OperatorAPNMap 返回当前 [apn.operators] 的副本（PLMN → APN 列表）。
+func OperatorAPNMap() map[string][]string {
+	apnOpsMu.RLock()
+	defer apnOpsMu.RUnlock()
+	out := make(map[string][]string, len(Cfg.APN.Operators))
+	for k, list := range Cfg.APN.Operators {
+		nk := normalizePLMN(k)
+		if nk == "" || len(list) == 0 {
+			continue
+		}
+		out[nk] = append([]string(nil), list...)
+	}
+	return out
+}
+
+func validConfigAPN(s string) bool {
+	if s == "" || len(s) > 100 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '-' || r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// operatorAPNLines 把映射表格式化成 TOML 行（key 按 PLMN 排序，输出稳定）。
+func operatorAPNLines(ops map[string][]string) []string {
+	keys := make([]string, 0, len(ops))
+	for k := range ops {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		quoted := make([]string, 0, len(ops[k]))
+		for _, a := range ops[k] {
+			quoted = append(quoted, tomlQuote(a))
+		}
+		lines = append(lines, fmt.Sprintf("%q = [%s]", k, strings.Join(quoted, ", ")))
+	}
+	return lines
+}
+
+// replaceOperatorSection 替换 [apn.operators] 的表体，保留表内注释和文件其他段。
+func replaceOperatorSection(text string, entries []string, lineEnd string) string {
+	eol := ""
+	if strings.HasSuffix(lineEnd, "\r\n") {
+		eol = "\r"
+	}
+	lines := strings.Split(text, "\n")
+	start := -1
+	for i, ln := range lines {
+		if strings.TrimSpace(strings.TrimSuffix(ln, "\r")) == "[apn.operators]" {
+			start = i
+			break
+		}
+	}
+	if start >= 0 {
+		end := len(lines)
+		for j := start + 1; j < len(lines); j++ {
+			b := strings.TrimSpace(strings.TrimSuffix(lines[j], "\r"))
+			if strings.HasPrefix(b, "[") && strings.HasSuffix(b, "]") {
+				end = j
+				break
+			}
+		}
+		var comments []string
+		for j := start + 1; j < end; j++ {
+			b := strings.TrimSpace(strings.TrimSuffix(lines[j], "\r"))
+			if strings.HasPrefix(b, "#") {
+				comments = append(comments, strings.TrimSuffix(lines[j], "\r")+eol)
+			}
+		}
+		newSec := []string{lines[start]}
+		newSec = append(newSec, comments...)
+		for _, e := range entries {
+			newSec = append(newSec, e+eol)
+		}
+		if end < len(lines) {
+			newSec = append(newSec, eol)
+		}
+		out := make([]string, 0, len(lines))
+		out = append(out, lines[:start]...)
+		out = append(out, newSec...)
+		out = append(out, lines[end:]...)
+		return strings.Join(out, "\n")
+	}
+
+	sec := []string{"[apn.operators]" + eol}
+	for _, e := range entries {
+		sec = append(sec, e+eol)
+	}
+	dialAt := -1
+	for i, ln := range lines {
+		if strings.TrimSpace(strings.TrimSuffix(ln, "\r")) == "[dial]" {
+			dialAt = i
+			break
+		}
+	}
+	if dialAt >= 0 {
+		sec = append(sec, eol)
+		out := make([]string, 0, len(lines)+len(sec))
+		out = append(out, lines[:dialAt]...)
+		out = append(out, sec...)
+		out = append(out, lines[dialAt:]...)
+		return strings.Join(out, "\n")
+	}
+	if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > 0 {
+		lines = append(lines, eol)
+	}
+	lines = append(lines, sec...)
+	return strings.Join(lines, "\n")
+}
+
+// SetOperatorAPNs 把运营商默认 APN 映射写回 config.toml（[apn.operators]）并同步内存。
+// 保存后下一次自动拨号立即按新表匹配，无需重启 modemd。
+func SetOperatorAPNs(ops map[string][]string) error {
+	if ConfigPath == "" {
+		return fmt.Errorf("配置路径为空，无法写回")
+	}
+	norm := make(map[string][]string, len(ops))
+	for k, list := range ops {
+		plmn := normalizePLMN(k)
+		if len(plmn) != 5 && len(plmn) != 6 {
+			return fmt.Errorf("运营商 PLMN %q 必须是 5~6 位数字（MCC+MNC，如 46011）", k)
+		}
+		if _, dup := norm[plmn]; dup {
+			return fmt.Errorf("运营商 PLMN %s 重复", plmn)
+		}
+		seen := map[string]bool{}
+		var out []string
+		for _, a := range list {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			if !validConfigAPN(a) {
+				return fmt.Errorf("运营商 %s 的 APN %q 非法（只允许字母、数字和 . - _，最长 100 字节）", plmn, a)
+			}
+			lk := strings.ToLower(a)
+			if seen[lk] {
+				continue
+			}
+			seen[lk] = true
+			out = append(out, a)
+		}
+		if len(out) == 0 {
+			return fmt.Errorf("运营商 %s 至少需要填写一个 APN", plmn)
+		}
+		norm[plmn] = out
+	}
+	b, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("读配置失败: %w", err)
+	}
+	text := string(b)
+	lineEnd := "\n"
+	if strings.Contains(text, "\r\n") {
+		lineEnd = "\r\n"
+	}
+	text = replaceOperatorSection(text, operatorAPNLines(norm), lineEnd)
+	// 写前校验一遍，避免拼出非法 TOML 把配置写坏
+	var check Config
+	if _, err := toml.Decode(text, &check); err != nil {
+		return fmt.Errorf("生成的配置不是合法 TOML，已放弃写入: %w", err)
+	}
+	_ = os.WriteFile(ConfigPath+".bak", b, 0o644)
+	tmp := ConfigPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+		return fmt.Errorf("写临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmp, ConfigPath); err != nil {
+		return fmt.Errorf("替换配置文件失败: %w", err)
+	}
+	apnOpsMu.Lock()
+	Cfg.APN.Operators = norm
+	apnOpsMu.Unlock()
 	return nil
 }
 

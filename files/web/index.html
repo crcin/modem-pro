@@ -1004,6 +1004,15 @@
   #tab-dial .dial-type-grid > .kv span { min-width: 0; overflow-wrap: anywhere; }
   #tab-dial .dial-type-notes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
   #tab-dial .dial-type-card, #tab-dial .dial-control-card { border-top: 2px solid var(--brand-line); }
+  #apnMapRows { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .apn-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .apn-row.apn-head { margin-top: 10px; font-size: var(--fs-hint); }
+  .apn-row input { width: 100%; min-width: 0; }
+  .apn-plmn { font-family: var(--mono); }
+  @media (max-width: 720px) {
+    .apn-row { grid-template-columns: 1fr; }
+    .apn-row.apn-head { display: none; }
+  }
   #tab-dial .dial-form {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 14px;
     padding: 14px; margin-top: 10px; background: var(--card-2);
@@ -1357,6 +1366,34 @@
       </div>
       <div id="dialState" style="margin-top:12px"><span class="muted">尚未拨号</span></div>
       <div id="dialSteps" style="margin-top:10px"></div>
+    </div>
+
+    <!-- 运营商默认 APN 映射（[apn.operators]）：自动拨号按 SIM 归属运营商依次尝试 -->
+    <div class="card" id="apnMapCard">
+      <div class="card-hd"><h3>运营商默认 APN<span class="tip">
+          <button type="button" class="tip-btn" aria-label="运营商默认 APN 说明">?</button>
+          <span class="tip-pop" role="tooltip">
+            <b>自动拨号按运营商匹配 APN</b>：一个运营商可配多个 APN，按列表从左到右逐个尝试直到拨通。
+            <br>• 左侧填 <b>PLMN</b>（MCC+MNC，5~6 位数字，如中国电信 <code>46011</code>）；
+            <br>• 右侧填 APN 列表，用英文逗号分隔（如 <code>ctnet, ctiot, ctwap</code>）；
+            <br>• 当前 SIM 归属运营商命中表项时按列表顺序尝试；上次成功的 APN 仍在列表里则优先沿用；
+            <br>• 表里没有当前运营商时沿用原有逻辑（模组已有上下文 / 上次成功的 APN）；手动「拨号」填的 APN 仍优先。
+          </span>
+        </span></h3>
+        <span class="push-r">
+          <button class="act ghost sm" id="btnApnMapReload" title="重新读取当前映射表">刷新</button>
+          <button class="act ghost sm" id="btnApnMapAdd" title="新增一行运营商映射">添加运营商</button>
+          <button class="act" id="btnApnMapSave" title="保存运营商 APN 映射（写回 config.toml，立即生效）">保存</button>
+        </span>
+      </div>
+      <div class="muted" id="apnMapHint">加载中…</div>
+      <div class="apn-row apn-head muted">
+        <span>PLMN（MCC+MNC）</span><span>APN 列表（按优先级，英文逗号分隔）</span><span></span>
+      </div>
+      <div id="apnMapRows"></div>
+      <p class="muted" style="margin:12px 0 0">
+        配置写回 <code>config.toml</code> 的 <code>[apn.operators]</code>，保存后下一轮自动拨号立即按新表尝试，无需重启。
+      </p>
     </div>
 
     <!-- 上行连通性看门狗（内建自动重拨）：运行状态 + 启动/停止 + ping 频率/地址配置 -->
@@ -5298,6 +5335,7 @@ function loadTabData(name) {
       loadHostNic(false).catch(() => {}); // 主机网卡面板已下线（loadHostNic 内部直接返回，不请求接口）
       loadNetWatchdog().catch(() => {});  // 上行看门狗：状态 + Ping 频率/地址
       if (!$('#watchdogLogsBox') || $('#watchdogLogsBox').open) loadWatchdogLogs();
+      loadAPNMap().catch(() => {});       // 运营商默认 APN 映射表
       break;
     case 'changes':
       loadChanges().catch(() => {});
@@ -6581,6 +6619,124 @@ async function applyDialEnable(on) {
     renderDialEnable(null);
   }
 }
+
+/* ---------- 运营商默认 APN 映射（[apn.operators]）----------
+   GET  /api/apn/operators 读映射表；POST /api/apn/operators/set 覆盖保存（立即生效）。 */
+function addAPNMapRow(plmn, apns) {
+  const box = $('#apnMapRows');
+  if (!box) return;
+  const row = document.createElement('div');
+  row.className = 'apn-row';
+  const inpPlmn = document.createElement('input');
+  inpPlmn.type = 'text';
+  inpPlmn.className = 'apn-plmn';
+  inpPlmn.placeholder = '46011';
+  inpPlmn.maxLength = 8;
+  inpPlmn.value = plmn || '';
+  inpPlmn.title = 'PLMN = MCC+MNC（5~6 位数字，如 46011）';
+  const inpApn = document.createElement('input');
+  inpApn.type = 'text';
+  inpApn.className = 'apn-apns';
+  inpApn.placeholder = 'ctnet, ctiot, ctwap（按优先级）';
+  inpApn.value = apns || '';
+  inpApn.title = '一个或多个 APN，用英文逗号分隔；自动拨号按从左到右顺序尝试';
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'act danger sm';
+  del.textContent = '删除';
+  del.title = '删除这条运营商映射';
+  del.onclick = () => {
+    row.remove();
+    if (!$('#apnMapRows').children.length) addAPNMapRow('', '');
+  };
+  row.append(inpPlmn, inpApn, del);
+  box.appendChild(row);
+}
+
+function renderAPNMap(d) {
+  const box = $('#apnMapRows'), hint = $('#apnMapHint');
+  if (!box) return;
+  box.innerHTML = '';
+  const ops = (d && Array.isArray(d.operators)) ? d.operators : [];
+  for (const op of ops) {
+    addAPNMapRow(op.plmn || '', (op.apns || []).join(', '));
+  }
+  if (!ops.length) addAPNMapRow('', '');
+  if (hint) {
+    const cur = d && d.current_plmn ? `当前 SIM 归属 PLMN：${d.current_plmn}。` : '';
+    hint.textContent = `${cur}共 ${ops.length} 个运营商；一个运营商可填多个 APN，按从左到右顺序尝试。`;
+  }
+}
+
+async function loadAPNMap() {
+  const hint = $('#apnMapHint');
+  if (hint) hint.textContent = '加载中…';
+  try {
+    renderAPNMap(await api('/api/apn/operators'));
+  } catch (err) {
+    if (hint) hint.textContent = '加载运营商 APN 映射失败：' + err.message;
+    throw err;
+  }
+}
+
+function collectAPNMap() {
+  const map = {};
+  for (const row of document.querySelectorAll('#apnMapRows .apn-row')) {
+    const plmnRaw = (row.querySelector('.apn-plmn')?.value || '').trim();
+    const apnsRaw = (row.querySelector('.apn-apns')?.value || '').trim();
+    if (!plmnRaw && !apnsRaw) continue;
+    const plmn = plmnRaw.replace(/\D/g, '');
+    if (!/^\d{5,6}$/.test(plmn)) {
+      toast(`PLMN "${plmnRaw}" 格式不正确：必须是 5~6 位数字（MCC+MNC，如 46011）`, true);
+      return null;
+    }
+    if (map[plmn]) {
+      toast(`PLMN ${plmn} 重复`, true);
+      return null;
+    }
+    const seen = new Set(), apns = [];
+    for (const raw of apnsRaw.split(/[\s,，]+/)) {
+      const a = raw.trim();
+      if (!a) continue;
+      if (!/^[A-Za-z0-9._-]{1,100}$/.test(a)) {
+        toast(`APN "${a}" 非法：只允许字母、数字和 . - _`, true);
+        return null;
+      }
+      if (a.toLowerCase() === 'ims' || a.toLowerCase() === 'sos') {
+        toast(`APN "${a}" 是内部 APN，不能作为上网默认 APN`, true);
+        return null;
+      }
+      const k = a.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      apns.push(a);
+    }
+    if (!apns.length) {
+      toast(`PLMN ${plmn} 至少填写一个 APN`, true);
+      return null;
+    }
+    map[plmn] = apns;
+  }
+  return map;
+}
+
+$('#btnApnMapAdd').onclick = () => addAPNMapRow('', '');
+$('#btnApnMapReload').onclick = () => loadAPNMap().then(() => toast('已刷新运营商 APN 映射')).catch(() => {});
+$('#btnApnMapSave').onclick = async () => {
+  const operators = collectAPNMap();
+  if (!operators) return;
+  const btn = $('#btnApnMapSave');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await post('/api/apn/operators/set', { operators });
+    renderAPNMap(d);
+    toast('运营商 APN 映射已保存，下一轮自动拨号生效');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
 
 /* ---------- 上行看门狗（内建自动重拨）----------
    GET /api/netwatchdog 读状态；POST /api/netwatchdog/toggle 启停；

@@ -109,6 +109,9 @@ func RegisterRoutes(mgr *ModemManager, ui http.HandlerFunc) http.Handler {
 	mux.HandleFunc("/api/netwatchdog/logs", apiNetWatchdogLogs())
 	mux.HandleFunc("/api/netwatchdog/toggle", apiNetWatchdogToggle())
 	mux.HandleFunc("/api/netwatchdog/config", apiNetWatchdogConfig())
+	// 运营商默认 APN 映射（[apn.operators]）：页面编辑 + 立即生效
+	mux.HandleFunc("/api/apn/operators", apiAPNOperators(mgr))
+	mux.HandleFunc("/api/apn/operators/set", apiSetAPNOperators(mgr))
 
 	// 主机网卡（FM350 特例：模组侧不发 DHCP，要手工把网卡 IP 配成与模组对应）
 	mux.HandleFunc("/api/host/nic", apiHostNIC(mgr))
