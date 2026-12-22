@@ -94,21 +94,11 @@ func operatorAPNs(plmn string) []string {
 	return out
 }
 
-func containsAPNFold(list []string, apn string) bool {
-	for _, a := range list {
-		if strings.EqualFold(a, apn) {
-			return true
-		}
-	}
-	return false
-}
-
 // AutoDialAttempts 生成自动拨号的 (cid, APN) 尝试列表（纯逻辑）。
 //
 // 优先级：
-//  1. 上次拨成功的 APN（仅当它仍在当前运营商的映射列表里，或该运营商没有配置映射）；
-//  2. 当前运营商映射列表里的 APN，按配置顺序，写在同一个数据 cid 上；
-//  3. 原有候选：模组里现有的数据上下文（APN 为空表示沿用模组配置）。
+//  1. 当前运营商映射列表里的 APN，严格按配置顺序，写在同一个数据 cid 上；
+//  2. 没有该运营商的映射时沿用原有候选：模组里现有的数据上下文（APN 为空表示沿用模组配置）。
 func AutoDialAttempts(ctxs []Context, prof dialProfile, mapped []string) []AutoDialAttempt {
 	cands := AutoDialCandidates(ctxs, prof.CID)
 
@@ -157,11 +147,7 @@ func AutoDialAttempts(ctxs []Context, prof dialProfile, mapped []string) []AutoD
 
 	profAPNValid := ValidAPN(prof.APN) && !atparse.IsInternal(prof.APN)
 	if len(list) > 0 {
-		// 有运营商映射：以映射列表为准（用户可在配置里增删 APN）。
-		// 上次成功的 APN 仍在列表里就优先它（顺序稳定），否则严格按配置顺序。
-		if prof.CID > 0 && profAPNValid && containsAPNFold(list, prof.APN) {
-			add(prof.CID, prof.APN)
-		}
+		// 有运营商映射：严格按配置顺序尝试（用户配置的第一个 APN 优先）。
 		for _, a := range list {
 			add(mapCID, a)
 		}

@@ -431,20 +431,38 @@ func (w *netWatchdog) redial(mod *Modem, iface string) {
 		logger.Warn("net watchdog: redial skipped (manual disconnect)", zap.Int("modem", mod.ID))
 		return
 	}
-	req := watchdogDialRequest(mod, st)
+	reqs := watchdogDialRequests(mod, st)
+	first := reqs[0]
 	state := ""
 	if st != nil {
 		state = st.State
 	}
 	logger.Info("net watchdog: redial triggered",
 		zap.Int("modem", mod.ID), zap.String("iface", iface),
-		zap.String("state", state), zap.Int("cid", req.CID),
-		zap.String("apn", req.APN), zap.String("pdp_type", req.PDPType))
+		zap.String("state", state), zap.Int("cid", first.CID),
+		zap.String("apn", first.APN), zap.String("pdp_type", first.PDPType),
+		zap.Int("candidates", len(reqs)))
 
-	newSt, err := netWatchdogDialFn(mod, req)
+	var (
+		newSt *dial.DialState
+		err   error
+		used  dial.DialRequest
+	)
+	for i, req := range reqs {
+		used = req
+		newSt, err = netWatchdogDialFn(mod, req)
+		if err == nil {
+			break
+		}
+		if i+1 < len(reqs) {
+			logger.Warn("net watchdog: redial candidate failed",
+				zap.Int("modem", mod.ID), zap.Int("cid", req.CID),
+				zap.String("apn", req.APN), zap.Error(err))
+		}
+	}
 	if err != nil {
 		logger.Warn("net watchdog: redial failed",
-			zap.Int("modem", mod.ID), zap.Int("cid", req.CID), zap.Error(err))
+			zap.Int("modem", mod.ID), zap.Int("cid", used.CID), zap.Error(err))
 		return
 	}
 	state, ipv4 := "", ""
@@ -452,8 +470,30 @@ func (w *netWatchdog) redial(mod *Modem, iface string) {
 		state, ipv4 = newSt.State, newSt.IPv4
 	}
 	logger.Info("net watchdog: redial ok",
-		zap.Int("modem", mod.ID), zap.Int("cid", req.CID),
+		zap.Int("modem", mod.ID), zap.Int("cid", used.CID),
 		zap.String("state", state), zap.String("ipv4", ipv4))
+}
+
+// watchdogDialRequests 看门狗重拨的候选请求。
+// 当前运营商在 [apn.operators] 有映射时，按配置顺序逐个尝试（先断后连）；
+// 没有映射时沿用当前拨号状态 / 上次成功记录的 APN，只重拨一次。
+func watchdogDialRequests(mod *Modem, st *dial.DialState) []dial.DialRequest {
+	base := watchdogDialRequest(mod, st)
+	if mod == nil {
+		return []dial.DialRequest{base}
+	}
+	mapped := operatorAPNs(mod.operatorPLMN(false))
+	if len(mapped) == 0 {
+		return []dial.DialRequest{base}
+	}
+	out := make([]dial.DialRequest, 0, len(mapped))
+	for _, apn := range mapped {
+		r := base
+		r.APN = apn
+		r.Reconnect = true
+		out = append(out, r)
+	}
+	return out
 }
 
 // watchdogDialRequest 复用当前拨号状态（或上次成功记录）构造「先断后连」请求。

@@ -9,6 +9,28 @@ import (
 	"time"
 )
 
+func TestWatchdogDialRequestsUseMapOrder(t *testing.T) {
+	oldOps := config.Cfg.APN.Operators
+	config.Cfg.APN.Operators = map[string][]string{"46011": {"ctlet", "ctnet"}}
+	defer func() { config.Cfg.APN.Operators = oldOps }()
+
+	mod := &Modem{ID: 78}
+	mod.simIdent.IMSI = "460110123456789"
+	st := &dial.DialState{State: dial.DialConnected, CID: 3, APN: "ctnet", PDPType: "IPV4V6"}
+	reqs := watchdogDialRequests(mod, st)
+	if len(reqs) != 2 {
+		t.Fatalf("reqs = %+v", reqs)
+	}
+	if reqs[0].APN != "ctlet" || reqs[1].APN != "ctnet" {
+		t.Fatalf("候选顺序不符：%+v", reqs)
+	}
+	for _, r := range reqs {
+		if !r.Reconnect || r.CID != 3 || r.PDPType != "IPV4V6" {
+			t.Fatalf("重拨请求不符：%+v", r)
+		}
+	}
+}
+
 func TestNetWatchdogRedialFlow(t *testing.T) {
 	oldIface := config.Cfg.Net.NetWatchdogIface
 	config.Cfg.Net.NetWatchdogIface = ""

@@ -38,13 +38,22 @@ func TestAutoDialAttemptsChangedOperatorUsesConfiguredOrder(t *testing.T) {
 	}
 }
 
-func TestAutoDialAttemptsLegacyProfileKeptWhenInMap(t *testing.T) {
-	// 老版本落盘的档案没有 PLMN；APN 仍在当前映射里时优先它（顺序稳定）。
-	prof := dialProfile{CID: 3, APN: "ctiot", PDPType: "IPV4V6"}
-	got := AutoDialAttempts(nil, prof, []string{"ctnet", "ctiot"})
-	if len(got) != 2 || got[0] != (AutoDialAttempt{CID: 3, APN: "ctiot"}) ||
-		got[1] != (AutoDialAttempt{CID: 3, APN: "ctnet"}) {
-		t.Fatalf("attempts = %+v", got)
+func TestAutoDialAttemptsMapOrderOverridesProfile(t *testing.T) {
+	// 映射第一个是 ctlet，上次成功是 ctnet：必须严格按配置顺序先试 ctlet。
+	prof := dialProfile{CID: 3, APN: "ctnet", PDPType: "IPV4V6"}
+	got := AutoDialAttempts(nil, prof, []string{"ctlet", "ctnet", "ctiot"})
+	want := []AutoDialAttempt{
+		{CID: 3, APN: "ctlet"},
+		{CID: 3, APN: "ctnet"},
+		{CID: 3, APN: "ctiot"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("attempts = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("attempts[%d] = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }
 
